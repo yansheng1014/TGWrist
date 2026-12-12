@@ -67,11 +67,18 @@ android {
             storePassword = System.getenv("KEY_STORE_PASSWORD")
         }
     }
+    val hasReleaseSigning = !System.getenv("ALIAS").isNullOrBlank() &&
+        file(System.getenv("KEYSTORE_PATH") ?: "keystore.jks").exists()
     buildTypes {
+        debug {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = if (System.getenv("ALIAS") != null) {
+            signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
