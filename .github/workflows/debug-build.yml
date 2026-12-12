@@ -50,24 +50,26 @@ jobs:
             echo "$SIGNING_KEY" | base64 -d > keystore.jks
           fi
 
-      - name: Build Debug APKs
+      - name: Build Release APKs (R8 Optimized)
         env:
           ALIAS: ${{ secrets.ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           KEYSTORE_PATH: ${{ github.workspace }}/keystore.jks
-        run: ./gradlew assembleFullDebug assembleArm64Debug assembleArm32Debug --stacktrace
+        run: |
+          ./gradlew assembleArm64Release assembleArm32Release assembleFullRelease --stacktrace
+          ls -lh app/build/outputs/apk/*/release/*.apk
 
       - name: Cleanup Keystore
         if: always()
         run: rm -f keystore.jks
 
-      - name: Upload Debug APKs
+      - name: Upload Release APKs
         uses: actions/upload-artifact@v4
         with:
-          name: tgwrist-debug-apks
+          name: tgwrist-release-apks
           path: |
-            app/build/outputs/apk/full/debug/*.apk
-            app/build/outputs/apk/arm64/debug/*.apk
-            app/build/outputs/apk/arm32/debug/*.apk
+            app/build/outputs/apk/arm64/release/*.apk
+            app/build/outputs/apk/arm32/release/*.apk
+            app/build/outputs/apk/full/release/*.apk
           if-no-files-found: error

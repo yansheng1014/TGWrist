@@ -254,37 +254,50 @@ internal fun Page1(viewModel: MainViewModel = viewModel()) {
                 }
             }
 
-            items(count = chats.size,
-                key = { index ->
-                    val chat = chats[index]
-                    "${chat.id}_${lastMessages[chat.id]?.id}"
-                }
+            items(
+                count = chats.size,
+                key = { index -> chats[index].id }
             ) { index ->
-                val chat = remember(index) { chats[index] }
-                val lastMessageText = buildAnnotatedString {
-                    // 是否是回复消息
-                    if (lastMessages[chat.id]?.replyTo != null) {
-                        withStyle(style = SpanStyle(color = colorResource(id = R.color.blue))) {
-                            append(stringResource(R.string.Reply))
+                val chat = chats[index]
+                val lastMessage = lastMessages[chat.id]
+                val replyLabel = stringResource(R.string.Reply)
+                val forwardedLabel = stringResource(R.string.Forwarded)
+                val blueColor = colorResource(id = R.color.blue)
+                val lastMessageText = remember(
+                    lastMessage?.id,
+                    lastMessage?.date,
+                    lastMessage?.editDate,
+                    lastMessage?.replyTo,
+                    lastMessage?.forwardInfo,
+                    replyLabel,
+                    forwardedLabel,
+                    blueColor
+                ) {
+                    buildAnnotatedString {
+                        // 是否是回复消息
+                        if (lastMessage?.replyTo != null) {
+                            withStyle(style = SpanStyle(color = blueColor)) {
+                                append(replyLabel)
+                            }
+                            append(" ")
                         }
-                        append(" ")
-                    }
 
-                    // 是否是转发消息
-                    if (lastMessages[chat.id]?.forwardInfo != null) {
-                        withStyle(style = SpanStyle(color = colorResource(id = R.color.blue))) {
-                            append(stringResource(R.string.Forwarded))
+                        // 是否是转发消息
+                        if (lastMessage?.forwardInfo != null) {
+                            withStyle(style = SpanStyle(color = blueColor)) {
+                                append(forwardedLabel)
+                            }
+                            append(" ")
                         }
-                        append(" ")
-                    }
 
-                    append(handleAllMessages(context, lastMessages[chat.id]))
+                        append(handleAllMessages(context, lastMessage))
+                    }
                 }
-                val senderName = remember(index) { mutableStateOf("") }
-                val isYou = remember(index) { mutableStateOf(false) }
+                val senderName = remember(chat.id) { mutableStateOf("") }
+                val isYou = remember(chat.id) { mutableStateOf(false) }
                 ChatRowSenderName(
                     chat = chat,
-                    lastMessages = lastMessages[chat.id],
+                    lastMessages = lastMessage,
                     currentUser = currentUser,
                     senderName = senderName,
                     isYou = isYou,

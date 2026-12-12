@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
@@ -64,8 +65,10 @@ import com.tgwrist.app.utils.MainViewModel
 import com.tgwrist.app.utils.WifiNetworkRequester
 import com.tgwrist.app.utils.getAppVersion
 import com.tgwrist.app.utils.handleUrlNavigation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.drinkless.tdlib.TdApi
 import kotlin.time.Duration.Companion.milliseconds
 import androidx.core.content.edit
@@ -105,13 +108,11 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         Config.isMainActivityOnFront = false
-        TgClient.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(false)))
     }
 
     override fun onResume() {
         super.onResume()
         Config.isMainActivityOnFront = true
-        TgClient.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(true)))
     }
 
     override fun onStart() {
@@ -140,30 +141,27 @@ class MainActivity : ComponentActivity() {
         Config.isMainActivityAlive = true
         Config.isMainActivityOnFront = true
 
-        WorkManager.getInstance(this).cancelUniqueWork("notification_processing")
+        // 将 WorkManager 初始化与 WiFi 请求移至 IO 线程，避免冷启动主线程 SQLite/系统服务阻塞
+        val appContext = applicationContext
+        wifiRequester = WifiNetworkRequester(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                WorkManager.getInstance(appContext).cancelUniqueWork("notification_processing")
+            }
+            runCatching {
+                wifiRequester.requestWifi(
+                    onAvailable = { _ -> },
+                    onUnavailable = { }
+                )
+            }
+        }
 
         // 版本更新检查：如果版本更新了，可以在这里执行一些一次性的更新逻辑
         prefs = getSharedPreferences("MainActivity", MODE_PRIVATE)
-        prefs.getString("appVersion", null)?.let { savedVersion ->
-            if (savedVersion != getAppVersion()) {
-                // 版本更新了
-                prefs.edit {putString("appVersion", getAppVersion())}
-            }
-        } ?: run {
-            // 首次运行，记录版本号
-            prefs.edit {putString("appVersion", getAppVersion())}
+        val currentVersion = getAppVersion()
+        if (prefs.getString("appVersion", null) != currentVersion) {
+            prefs.edit { putString("appVersion", currentVersion) }
         }
-
-        // 获取WiFi权限
-        wifiRequester = WifiNetworkRequester(this)
-        wifiRequester.requestWifi(
-            onAvailable = { network ->
-                // WiFi 已连接
-            },
-            onUnavailable = {
-                // 没有可用 WiFi
-            }
-        )
 
         // 赋值传入的chatId
         pendingOpenChatId = intent?.getLongExtra("chatId", -1L) ?: -1L

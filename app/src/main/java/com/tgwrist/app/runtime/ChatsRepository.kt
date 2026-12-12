@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.map
@@ -203,11 +204,13 @@ object ChatsRepository {
         }
 
         // 排序：(order DESC, chat.id DESC)
-        entries.sortedWith(Comparator { a, b ->
+        entries.sortWith(Comparator { a, b ->
             val orderCmp = a.second.compareTo(b.second)
             if (orderCmp != 0) -orderCmp else -a.first.id.compareTo(b.first.id)
-        }).map { it.first }
+        })
+        entries.map { it.first }
     }
+        .conflate()
         .distinctUntilChangedBy { list ->
             // 只关心 chat.id / draftFlag / posOrder（lastMessage 单独订阅）
             val rpSnap = _rawPositions.value
@@ -251,49 +254,41 @@ object ChatsRepository {
     private fun subscribeAll() {
         // 新聊天
         subscribeWithEpoch<TdApi.UpdateNewChat> { update ->
-            Log.d(TAG, "UpdateNewChat: $update")
             handleNewChat(update.chat)
         }
 
         // 聊天标题更新
         subscribeWithEpoch<TdApi.UpdateChatTitle> { update ->
-            Log.d(TAG, "UpdateChatTitle: $update")
             handleChatTitle(update)
         }
 
         // 聊天最后一条消息更新（不写入 _chats，只写入 _lastMessages）
         subscribeWithEpoch<TdApi.UpdateChatLastMessage> { update ->
-            Log.d(TAG, "UpdateChatLastMessage: $update")
             handleChatLastMessage(update)
         }
 
         // 聊天位置（排序/文件夹等）更新（只更新 rawPositions & chatLists）
         subscribeWithEpoch<TdApi.UpdateChatPosition> { update ->
-            Log.d(TAG, "UpdateChatPosition: $update")
             handleChatPosition(update.chatId, update.position)
         }
 
         // 聊天草稿更新（继续更新到原始 chat 的 draftMessage 字段）
         subscribeWithEpoch<TdApi.UpdateChatDraftMessage> { update ->
-            Log.d(TAG, "UpdateChatDraftMessage: $update")
             handleChatDraft(update)
         }
 
         // 聊天添加到某个列表（单独维护 chatLists）
         subscribeWithEpoch<TdApi.UpdateChatAddedToList> { update ->
-            Log.d(TAG, "UpdateChatAddedToList: $update")
             handleChatAddedToList(update)
         }
 
         // 聊天从列表移除
         subscribeWithEpoch<TdApi.UpdateChatRemovedFromList> { update ->
-            Log.d(TAG, "UpdateChatRemovedFromList: $update")
             handleChatRemovedFromList(update)
         }
 
         // 聊天文件夹更新
         subscribeWithEpoch<TdApi.UpdateChatFolders> { update ->
-            Log.d(TAG, "UpdateChatFolders: $update")
             mainChatListPosition.value = update.mainChatListPosition
             _chatFolders.value = update.chatFolders.toMutableList()
             if (firstChatFoldersUpdate) {
@@ -311,7 +306,6 @@ object ChatsRepository {
 
         // 聊天头像更新
         subscribeWithEpoch<TdApi.UpdateChatPhoto> { update ->
-            Log.d(TAG, "UpdateChatPhoto: $update")
             handleChatPhoto(update)
         }
 

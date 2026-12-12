@@ -37,6 +37,13 @@
     public java.io.PrintStream printf(...);
 }
 
+# 移除 Release 中的 verbose/debug/info 日志，保留 w/e 以便排查线上异常
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}
+
 # ==========================================
 # 3. Telegram 核心底层库 (TDLib)
 # ==========================================

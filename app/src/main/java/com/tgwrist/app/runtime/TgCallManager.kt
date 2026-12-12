@@ -476,6 +476,7 @@ object TgCallManager {
         // 提前进入通话音频模式,等待对方接听阶段也能切蓝牙 / 有线耳机
         ensureCommunicationMode()
         loadPeerUser(userId)
+        TGWrist.ensureVoipInitialized()
         TgClient.send(TdApi.CreateCall(userId, VoIP.getProtocol(), false)) { result ->
             if (result is TdApi.CallId) {
                 callId = result.id
@@ -494,6 +495,7 @@ object TgCallManager {
         val current = _uiState.value
         if (current.callState != CALL_STATE_INCOMING || current.actionLocked) return
         _uiState.update { it.copy(actionLocked = true) }
+        TGWrist.ensureVoipInitialized()
         TgClient.send(TdApi.AcceptCall(callId, VoIP.getProtocol())) { result ->
             if (result is TdApi.Error) {
                 Log.w(TAG, "AcceptCall failed: $result")
@@ -700,6 +702,7 @@ object TgCallManager {
         // 不强制取消静音；保留用户在等待阶段的静音选择
         // 若需要把当前 isMute 同步到 VoIP / AudioManager：
         setMute(_uiState.value.isMute)
+        TGWrist.ensureVoipInitialized()
 
         voipItem = VoIP.instantiateAndConnect(
             call,

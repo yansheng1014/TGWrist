@@ -98,6 +98,22 @@ android {
         buildConfig = true
         compose = true
     }
+    packaging {
+        jniLibs {
+            // 对 TDLib / WebRTC / OpenSSL 等重型 .so 启用 APK 压缩存储，大幅减小 APK 体积并加快手表传输安装
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/LICENSE*",
+                "/META-INF/NOTICE*",
+                "/META-INF/*.version",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json"
+            )
+        }
+    }
     sourceSets {
         getByName("main") {
             java.directories.add("jni/third_party/webrtc/rtc_base/java/src")
@@ -133,7 +149,6 @@ dependencies {
     implementation(libs.ui.tooling.preview)
     implementation(libs.compose.material3)
     implementation(libs.compose.foundation)
-    implementation(libs.compose.ui.tooling)
     implementation(libs.wear.tooling.preview)
     implementation(libs.activity.compose)
     implementation(libs.core.splashscreen)
@@ -172,6 +187,7 @@ dependencies {
     implementation(libs.zxing.core)
     androidTestImplementation(libs.ui.test.junit4)
     debugImplementation(libs.ui.tooling)
+    debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.ui.test.manifest)
     debugImplementation(libs.tiles.renderer)
     debugImplementation(libs.tiles.tooling)

@@ -5,9 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.util.LruCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.createBitmap
+
+private val chatTitleIconCache = LruCache<String, Bitmap>(64)
 
 /**
  * 根据聊天标题的第一个字母和颜色 ID 生成一个默认聊天图标的 Bitmap
@@ -23,15 +26,17 @@ fun generateChatTitleIconBitmap(
     colorId: Int
 ): Bitmap {
     val density = context.resources.displayMetrics.density
+    // 48dp 在高分手表（如 Watch 7）上约 96-102px，远高于列表 24dp 头像实际像素，内存较 128dp 下降 7 倍
+    val sizeDp = 48f
+    val textSizeSp = 21f
 
-    // Telegram 标准尺寸参考
-    //val sizeDp = 50f // 建议稍微大一点以保证清晰度，或者保持你原来的 35f
-    //val textSizeSp = 22f // 字体大小通常约为图片大小的 40%-45%
-    val sizeDp = 128f
-    val textSizeSp = 56f
-
-    val sizePx = (sizeDp * density).toInt()
-    val textSizePx = (textSizeSp * density).toInt()
+    val sizePx = (sizeDp * density).toInt().coerceAtLeast(48)
+    val textSizePx = (textSizeSp * density).toInt().coerceAtLeast(18)
+    val initials = getTelegramInitials(title)
+    val cacheKey = "${initials}_${colorId}_${sizePx}"
+    chatTitleIconCache.get(cacheKey)?.let { cached ->
+        if (!cached.isRecycled) return cached
+    }
 
     // 创建 Bitmap
     val bitmap = createBitmap(sizePx, sizePx)
@@ -50,10 +55,7 @@ fun generateChatTitleIconBitmap(
 
     canvas.drawCircle(centerX, centerY, radius, circlePaint)
 
-    // --- 2. 提取缩写 (核心逻辑变化) ---
-    val initials = getTelegramInitials(title)
-
-    // --- 3. 绘制文本 ---
+    // --- 2. 绘制文本 ---
     val textPaint = Paint().apply {
         color = Color.White.toArgb() // Telegram 文字总是白色
         textSize = textSizePx.toFloat()
@@ -70,6 +72,7 @@ fun generateChatTitleIconBitmap(
 
     canvas.drawText(initials, centerX, textBaseLineY, textPaint)
 
+    chatTitleIconCache.put(cacheKey, bitmap)
     return bitmap
 }
 

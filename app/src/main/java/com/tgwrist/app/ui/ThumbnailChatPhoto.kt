@@ -22,7 +22,9 @@ import coil.compose.rememberAsyncImagePainter
 import com.tgwrist.app.runtime.Config.accentColorList
 import com.tgwrist.app.runtime.TgClient
 import com.tgwrist.app.utils.generateChatTitleIconBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.drinkless.tdlib.TdApi
 import java.io.File
 import kotlin.coroutines.resume
@@ -64,10 +66,12 @@ fun ThumbnailChatPhoto(
             return@LaunchedEffect
         }
 
-        fun isValidFile(path: String?): Boolean {
+        suspend fun isValidFile(path: String?): Boolean {
             if (path.isNullOrEmpty()) return false
-            val file = File(path)
-            return file.exists() && file.length() > 0
+            return withContext(Dispatchers.IO) {
+                val file = File(path)
+                file.exists() && file.length() > 0
+            }
         }
 
         // 2. 如果本地已经下载完成且文件存在，直接使用
@@ -111,17 +115,19 @@ fun ThumbnailChatPhoto(
         BitmapPainter(bitmap.asImageBitmap())
     }
 
-    // 4. 准备真实图片 Painter
-    // 使用 File 对象作为 model，通过 ImageRequest 开启淡入淡出动画
-    // 将 Compose 的 Painter 传递给 rememberAsyncImagePainter 自己的参数
+    // 4. 准备真实图片 Painter：按手表头像实际尺寸 96px 降采样解码，关闭 crossfade 减少合成器掉帧
+    val imageRequest = remember(context, imageFile) {
+        coil.request.ImageRequest.Builder(context)
+            .data(imageFile)
+            .size(96)
+            .crossfade(false)
+            .build()
+    }
     val imagePainter = rememberAsyncImagePainter(
-        model = coil.request.ImageRequest.Builder(context)
-            .data(imageFile) // 当 imageFile 为 null 时，会触发 fallback
-            .crossfade(true) // 平滑淡入淡出
-            .build(),
+        model = imageRequest,
         fallback = fallbackPainter,    // 数据为 null 时的占位图
         error = fallbackPainter,       // 加载失败时的占位图
-        placeholder = fallbackPainter  // (推荐加上) 正在下载/加载中时的占位图，防止空白闪烁
+        placeholder = fallbackPainter  // 正在下载/加载中时的占位图，防止空白闪烁
     )
 
 // 5. 渲染逻辑 (保持纯粹)
