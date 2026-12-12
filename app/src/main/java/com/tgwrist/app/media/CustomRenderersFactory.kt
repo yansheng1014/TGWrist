@@ -3,26 +3,66 @@ package com.tgwrist.app.media
 import android.content.Context
 import android.os.Handler
 import androidx.annotation.OptIn
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import java.util.ArrayList
 
 /**
- * 自定义渲染器工厂，支持软件解码器（FFmpeg、VP9、Opus 等）
- * 优先使用硬件解码器，失败时自动回退到软件解码器
+ * 自定义渲染器工厂，支持硬件/软件解码器自动回退（含系统 c2.android 软解及 FFmpeg/VP9/Opus 扩展）。
+ *
+ * @param preferSoftwareVideo 为 true 时将视频软件解码器排在最前，用于在手表硬解不支持高规格 MP4（如 HEVC 10-bit / 高分辨率 / 高 Profile）时兜底播放。
  */
 @OptIn(UnstableApi::class)
-class CustomRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+class CustomRenderersFactory(
+    context: Context,
+    private val preferSoftwareVideo: Boolean = false,
+) : DefaultRenderersFactory(context) {
 
     init {
         // 启用扩展渲染器（包括 FFmpeg、VP9、Opus 等软件解码器）
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
+        // 关键：启用解码器回退，硬件解码器初始化/解码失败时自动回退到系统软解（c2.android.* / OMX.google.*）
+        setEnableDecoderFallback(true)
+        if (preferSoftwareVideo) {
+            setMediaCodecSelector(SoftwarePreferredVideoCodecSelector)
+        }
+    }
+
+    private object SoftwarePreferredVideoCodecSelector : MediaCodecSelector {
+        override fun getDecoderInfos(
+            mimeType: String,
+            requiresSecureDecoder: Boolean,
+            requiresTunnelingDecoder: Boolean
+        ): MutableList<MediaCodecInfo> {
+            val decoders = MediaCodecUtil.getDecoderInfos(
+                mimeType,
+                requiresSecureDecoder,
+                requiresTunnelingDecoder
+            )
+            if (!MimeTypes.isVideo(mimeType) || decoders.size <= 1) {
+                return ArrayList(decoders)
+            }
+            val software = ArrayList<MediaCodecInfo>(decoders.size)
+            val hardware = ArrayList<MediaCodecInfo>(decoders.size)
+            for (info in decoders) {
+                if (info.softwareOnly) {
+                    software.add(info)
+                } else {
+                    hardware.add(info)
+                }
+            }
+            software.addAll(hardware)
+            return software
+        }
     }
 
     override fun buildVideoRenderers(

@@ -370,10 +370,14 @@ private fun InlineVideoPlayerLayer(
         TdlibVideoUri.parse(TdlibVideoUri.toMediaUri(playbackTarget))
     }
 
-    val exoPlayer = remember(playbackTarget) {
+    var preferSoftwareDecoder by remember(playbackTarget) { mutableStateOf(false) }
+
+    val exoPlayer = remember(playbackTarget, preferSoftwareDecoder) {
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .setPreferredAudioLanguage("und")
+                .setExceedVideoConstraintsIfNecessary(true)
+                .setExceedRendererCapabilitiesIfNecessary(true)
                 .build()
         }
         val loadControl = DefaultLoadControl.Builder()
@@ -387,7 +391,7 @@ private fun InlineVideoPlayerLayer(
             .build()
 
         ExoPlayer.Builder(context)
-            .setRenderersFactory(CustomRenderersFactory(context))
+            .setRenderersFactory(CustomRenderersFactory(context, preferSoftwareVideo = preferSoftwareDecoder))
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .build()
@@ -397,10 +401,7 @@ private fun InlineVideoPlayerLayer(
                 if (req == null) {
                     setMediaItem(MediaItem.fromUri(uri))
                 } else {
-                    val mediaItem = MediaItem.Builder()
-                        .setUri(uri)
-                        .setMimeType(req.mimeType)
-                        .build()
+                    val mediaItem = MediaItem.fromUri(uri)
                     val dataSourceFactory: DataSource.Factory = TdlibFileDataSourceFactory()
                     setMediaSource(
                         ProgressiveMediaSource.Factory(dataSourceFactory)
@@ -487,6 +488,15 @@ private fun InlineVideoPlayerLayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val isDecoderIssue =
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED
+                if (isDecoderIssue && !preferSoftwareDecoder) {
+                    preferSoftwareDecoder = true
+                    return
+                }
                 hasError = true
                 isBuffering = false
                 controlsVisible = true
@@ -540,10 +550,15 @@ private fun InlineVideoPlayerLayer(
         AndroidView(
             factory = { ctx ->
                 TextureView(ctx).apply {
+                    tag = exoPlayer
                     exoPlayer.setVideoTextureView(this)
                 }
             },
             update = { view ->
+                if (view.tag !== exoPlayer) {
+                    view.tag = exoPlayer
+                    exoPlayer.setVideoTextureView(view)
+                }
                 view.keepScreenOn = isPlaying && !isEnded && !hasError
             },
             onRelease = { view ->

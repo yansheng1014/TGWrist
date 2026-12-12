@@ -285,12 +285,16 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
     val initialSeekMs = remember(startPositionMs, tdlibRequest) {
         startPositionMs.takeIf { it > 0L } ?: tdlibRequest?.startPositionMs ?: 0L
     }
+    var preferSoftwareDecoder by remember(path) { mutableStateOf(false) }
+    var fallbackResumePositionMs by remember(path) { mutableLongStateOf(0L) }
 
-    val exoPlayer = remember(path) {
-        // 创建支持软件解码器的 ExoPlayer
+    val exoPlayer = remember(path, preferSoftwareDecoder) {
+        // 创建支持硬解 + 自动软解回退的 ExoPlayer
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .setPreferredAudioLanguage("und")
+                .setExceedVideoConstraintsIfNecessary(true)
+                .setExceedRendererCapabilitiesIfNecessary(true)
                 .build()
         }
 
@@ -307,17 +311,15 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
             .build()
 
         ExoPlayer.Builder(context)
-            .setRenderersFactory(CustomRenderersFactory(context))
+            .setRenderersFactory(CustomRenderersFactory(context, preferSoftwareVideo = preferSoftwareDecoder))
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .build().apply {
                 if (tdlibRequest == null) {
                     setMediaItem(MediaItem.fromUri(mediaUri))
                 } else {
-                    val mediaItem = MediaItem.Builder()
-                        .setUri(mediaUri)
-                        .setMimeType(tdlibRequest.mimeType)
-                        .build()
+                    // 不强行传入可能不准确的容器 MIME，交由 DefaultExtractorsFactory 按文件头真实嗅探
+                    val mediaItem = MediaItem.fromUri(mediaUri)
                     val dataSourceFactory: DataSource.Factory = TdlibFileDataSourceFactory()
                     setMediaSource(
                         ProgressiveMediaSource.Factory(dataSourceFactory)
@@ -347,8 +349,9 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
                     /* handleAudioFocus = */ true
                 )
 
-                if (initialSeekMs > 0L) {
-                    seekTo(initialSeekMs)
+                val seekTarget = fallbackResumePositionMs.takeIf { it > 0L } ?: initialSeekMs
+                if (seekTarget > 0L) {
+                    seekTo(seekTarget)
                 }
                 prepare()
                 playWhenReady = true
@@ -457,7 +460,20 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 // 记录错误信息以便调试
-                android.util.Log.e("VideoPlayer", "Playback error: ${error.message}", error)
+                android.util.Log.e(
+                    "VideoPlayer",
+                    "Playback error (${error.errorCodeName}, preferSoftware=$preferSoftwareDecoder): ${error.message}",
+                    error
+                )
+                val isDecoderIssue =
+                    error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                    error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                    error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED
+                if (isDecoderIssue && !preferSoftwareDecoder) {
+                    fallbackResumePositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    preferSoftwareDecoder = true
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -610,12 +626,17 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
             factory = { ctx ->
                 TextureView(ctx).apply {
                     textureViewRef = this
+                    tag = exoPlayer
                     // 在 factory 中设置 TextureView，避免重复设置
                     exoPlayer.setVideoTextureView(this)
                 }
             },
             update = { view ->
-                // 只更新屏幕常亮状态，不重复设置 TextureView
+                // 当硬解失败自动重建为软解 ExoPlayer 实例时，重新绑定到当前 TextureView
+                if (view.tag !== exoPlayer) {
+                    view.tag = exoPlayer
+                    exoPlayer.setVideoTextureView(view)
+                }
                 // 播放时保持屏幕常亮，暂停/结束/出错时允许熄屏
                 view.keepScreenOn = playback.playWhenReady && !ended && !playback.hasError
             },
