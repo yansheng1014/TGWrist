@@ -778,6 +778,7 @@ fun ChatScreen(chatId: Long) {
                                                     lastReadOutboxMessageId = lastReadOutboxMessageId,
                                                     transformation = SurfaceTransformation(transformationSpec),
                                                     selected = selectedForActionGroupKeys.contains(group.key),
+                                                    isSelectionMode = selectedForActionGroupKeys.isNotEmpty(),
                                                     onClick = {
                                                         if (selectedForActionGroupKeys.isNotEmpty()) {
                                                             // 选中模式下点击：切换该项的选中状态
@@ -794,6 +795,14 @@ fun ChatScreen(chatId: Long) {
                                                         if (!selectedForActionGroupKeys.contains(group.key)) {
                                                             selectedForActionGroupKeys.add(group.key)
                                                         }
+                                                    },
+                                                    onDirectPlayVideo = { target, startPositionMs ->
+                                                        navController?.navigate(
+                                                            Destinations.videoView(
+                                                                path = target,
+                                                                startPositionMs = startPositionMs
+                                                            )
+                                                        )
                                                     }
                                                 )
 

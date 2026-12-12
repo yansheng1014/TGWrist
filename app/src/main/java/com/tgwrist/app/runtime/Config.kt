@@ -53,8 +53,8 @@ object Config {
             _isOpenNotification.value = value
         }
 
-    // 是否开启在线视频播放功能
-    private val _isOnlineVideoPlaybackEnabled = MutableStateFlow(false)
+    // 是否开启在线视频播放功能（默认开启，支持所有视频直接预览/流式播放）
+    private val _isOnlineVideoPlaybackEnabled = MutableStateFlow(true)
     val isOnlineVideoPlaybackEnabledFlow = _isOnlineVideoPlaybackEnabled.asStateFlow()
 
     var isOnlineVideoPlaybackEnabled: Boolean
@@ -146,13 +146,10 @@ object Config {
     private const val ARCHIVE_LIST = "ARCHIVE"
 
     fun init(context: Context) {
-        val installer = context.packageManager.getInstallerPackageName(context.packageName)
         prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         _isOpenNotification.value = prefs.getBoolean("isOpenNotification", false)
-        val isOnlineVideoPlaybackEnabledDefault =
-            installer == "com.android.vending" || !isSimplifiedChinese()
         _isOnlineVideoPlaybackEnabled.value =
-            prefs.getBoolean("isOnlineVideoPlaybackEnabled", isOnlineVideoPlaybackEnabledDefault)
+            prefs.getBoolean("isOnlineVideoPlaybackEnabled", true)
         _backgroundTheme.value = prefs.getInt("BackgroundTheme", 0)
         loadProxies()
 

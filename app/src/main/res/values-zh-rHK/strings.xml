@@ -485,6 +485,14 @@
     <string name="video_volume_down">調低音量</string>
     <string name="video_volume_up">調高音量</string>
     <string name="video_volume_percent">音量 %1$d%%</string>
+    <string name="video_zoom_in">放大</string>
+    <string name="video_zoom_out">縮小</string>
+    <string name="video_zoom_level">縮放 %1$s</string>
+    <string name="video_preview_play">播放預覽</string>
+    <string name="video_fullscreen">全螢幕播放</string>
+    <string name="video_mute">靜音</string>
+    <string name="video_unmute">取消靜音</string>
+    <string name="video_reveal_spoiler">顯示隱藏影片</string>
     <string name="play_video_online">線上播放</string>
     <string name="Appearance_settings">外觀設定</string>
     <string name="Background_theme">背景主題</string>

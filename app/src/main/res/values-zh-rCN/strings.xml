@@ -103,6 +103,14 @@
     <string name="video_volume_down">降低音量</string>
     <string name="video_volume_up">提高音量</string>
     <string name="video_volume_percent">音量 %1$d%%</string>
+    <string name="video_zoom_in">放大</string>
+    <string name="video_zoom_out">缩小</string>
+    <string name="video_zoom_level">缩放 %1$s</string>
+    <string name="video_preview_play">播放预览</string>
+    <string name="video_fullscreen">全屏播放</string>
+    <string name="video_mute">静音</string>
+    <string name="video_unmute">取消静音</string>
+    <string name="video_reveal_spoiler">显示隐藏视频</string>
     <string name="file_size">大小</string>
     <string name="file_type">类型</string>
     <string name="download_file">下载</string>

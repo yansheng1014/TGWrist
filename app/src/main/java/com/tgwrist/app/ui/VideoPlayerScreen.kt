@@ -6,6 +6,7 @@ import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.VolumeDown
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,12 +51,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -72,7 +78,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.scale
-import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
@@ -83,6 +91,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.palette.graphics.Palette
+import androidx.wear.compose.foundation.requestFocusOnHierarchyActive
 import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material3.FilledIconButton
 import androidx.wear.compose.material3.Icon
@@ -92,6 +101,7 @@ import androidx.wear.compose.material3.Text
 import com.tgwrist.app.R
 import com.tgwrist.app.media.CustomRenderersFactory
 import com.tgwrist.app.media.TdlibFileDataSourceFactory
+import com.tgwrist.app.media.TdlibFileStreamingManager
 import com.tgwrist.app.media.TdlibVideoUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -252,8 +262,9 @@ private fun ensureContrast(backgroundColor: Color, contentColor: Color): Color {
 
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoPlayerScreen(path: String?) {
+fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isRound = LocalConfiguration.current.isScreenRound
 
     if (path.isNullOrBlank()) {
@@ -267,6 +278,12 @@ fun VideoPlayerScreen(path: String?) {
             )
         }
         return
+    }
+
+    val mediaUri = remember(path) { TdlibVideoUri.toMediaUri(path) }
+    val tdlibRequest = remember(mediaUri) { TdlibVideoUri.parse(mediaUri) }
+    val initialSeekMs = remember(startPositionMs, tdlibRequest) {
+        startPositionMs.takeIf { it > 0L } ?: tdlibRequest?.startPositionMs ?: 0L
     }
 
     val exoPlayer = remember(path) {
@@ -294,14 +311,12 @@ fun VideoPlayerScreen(path: String?) {
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
             .build().apply {
-                val uri = path.toUri()
-                val request = TdlibVideoUri.parse(uri)
-                if (request == null) {
-                    setMediaItem(MediaItem.fromUri(uri))
+                if (tdlibRequest == null) {
+                    setMediaItem(MediaItem.fromUri(mediaUri))
                 } else {
                     val mediaItem = MediaItem.Builder()
-                        .setUri(uri)
-                        .setMimeType(request.mimeType)
+                        .setUri(mediaUri)
+                        .setMimeType(tdlibRequest.mimeType)
                         .build()
                     val dataSourceFactory: DataSource.Factory = TdlibFileDataSourceFactory()
                     setMediaSource(
@@ -332,13 +347,16 @@ fun VideoPlayerScreen(path: String?) {
                     /* handleAudioFocus = */ true
                 )
 
+                if (initialSeekMs > 0L) {
+                    seekTo(initialSeekMs)
+                }
                 prepare()
                 playWhenReady = true
             }
     }
 
-    val metadataDurationMs = remember(path) {
-        (TdlibVideoUri.parse(path.toUri())?.durationSeconds ?: 0) * 1000L
+    val metadataDurationMs = remember(tdlibRequest) {
+        (tdlibRequest?.durationSeconds ?: 0) * 1000L
     }
     var playback by remember(exoPlayer) { mutableStateOf(exoPlayer.videoPlaybackState()) }
     var controlsVisible by remember(exoPlayer) { mutableStateOf(true) }
@@ -349,6 +367,9 @@ fun VideoPlayerScreen(path: String?) {
     var videoOffsetY by remember(exoPlayer) { mutableFloatStateOf(0f) }
     var playbackSpeed by remember(exoPlayer) { mutableFloatStateOf(1f) }
     var speedMenuVisible by remember(exoPlayer) { mutableStateOf(false) }
+    var zoomMenuVisible by remember(exoPlayer) { mutableStateOf(false) }
+    var zoomIndicatorLabel by remember(exoPlayer) { mutableStateOf<String?>(null) }
+    var zoomInteraction by remember(exoPlayer) { mutableIntStateOf(0) }
     var volumePercent by remember(exoPlayer) { mutableStateOf<Int?>(null) }
     var volumeInteraction by remember(exoPlayer) { mutableIntStateOf(0) }
     var networkSpeedKbps by remember(exoPlayer) { mutableIntStateOf(0) }
@@ -357,6 +378,7 @@ fun VideoPlayerScreen(path: String?) {
     var videoPalette by remember(exoPlayer) { mutableStateOf<VideoPalette?>(null) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
     var longPressSeekActive by remember(exoPlayer) { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
 
     fun showControls() {
         controlsVisible = true
@@ -366,6 +388,12 @@ fun VideoPlayerScreen(path: String?) {
     fun hideControls() {
         controlsVisible = false
         speedMenuVisible = false
+        zoomMenuVisible = false
+    }
+
+    fun showZoomIndicator(scale: Float) {
+        zoomIndicatorLabel = String.format(Locale.ROOT, "%.1fx", scale)
+        zoomInteraction++
     }
 
     fun adjustVolume(direction: Int) {
@@ -386,11 +414,30 @@ fun VideoPlayerScreen(path: String?) {
         }
     }
 
+    LaunchedEffect(exoPlayer, zoomInteraction) {
+        if (zoomIndicatorLabel != null) {
+            delay(1_800L.milliseconds)
+            zoomIndicatorLabel = null
+        }
+    }
+
     fun seekTo(positionMs: Long) {
         if (!playback.canSeek) return
         exoPlayer.seekTo(positionMs.coerceIn(0L, playback.durationMs))
         playback = exoPlayer.videoPlaybackState()
         showControls()
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                exoPlayer.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     DisposableEffect(exoPlayer) {
@@ -419,6 +466,7 @@ fun VideoPlayerScreen(path: String?) {
         onDispose {
             exoPlayer.removeListener(listener)
             exoPlayer.release()
+            tdlibRequest?.let { TdlibFileStreamingManager.cancelDownloadAsync(it.fileId) }
         }
     }
 
@@ -433,7 +481,7 @@ fun VideoPlayerScreen(path: String?) {
             val elapsed = now - lastSpeedSampleMs
             if (elapsed >= 900L) {
                 val delta = playback.bufferedMs - lastBufferedMs
-                networkSpeedKbps = if (delta > 0L) ((delta / 1000L) * 1000L / elapsed).toInt() else 0
+                networkSpeedKbps = if (delta > 0L) (delta * 1000L / elapsed).toInt() else 0
                 lastBufferedMs = playback.bufferedMs
                 lastSpeedSampleMs = now
             }
@@ -475,9 +523,9 @@ fun VideoPlayerScreen(path: String?) {
         }
     }
 
-    LaunchedEffect(controlsVisible, playback.playbackState, playback.hasError, seekPreview != null, speedMenuVisible, interaction, longPressSeekActive) {
+    LaunchedEffect(controlsVisible, playback.playbackState, playback.hasError, seekPreview != null, speedMenuVisible, zoomMenuVisible, interaction, longPressSeekActive) {
         if (controlsVisible && playback.playbackState == Player.STATE_READY &&
-            !playback.hasError && seekPreview == null && !speedMenuVisible && !longPressSeekActive
+            !playback.hasError && seekPreview == null && !speedMenuVisible && !zoomMenuVisible && !longPressSeekActive
         ) {
             delay(3_500L.milliseconds)
             hideControls()
@@ -521,14 +569,40 @@ fun VideoPlayerScreen(path: String?) {
         val videoHeightPx = with(density) { videoHeight.toPx() }
 
         val maxScale = 4f
+        fun applyScale(newScale: Float, resetOffsetIfUnit: Boolean = true) {
+            val clamped = newScale.coerceIn(1f, maxScale)
+            videoScale = clamped
+            if (clamped <= 1.01f && resetOffsetIfUnit) {
+                videoScale = 1f
+                videoOffsetX = 0f
+                videoOffsetY = 0f
+            } else {
+                val panLimitX = videoWidthPx * clamped / 2f
+                val panLimitY = videoHeightPx * clamped / 2f
+                videoOffsetX = videoOffsetX.coerceIn(-panLimitX, panLimitX)
+                videoOffsetY = videoOffsetY.coerceIn(-panLimitY, panLimitY)
+            }
+            showZoomIndicator(videoScale)
+        }
+
         val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-            videoScale = (videoScale * zoomChange).coerceIn(1f, maxScale)
+            val nextScale = (videoScale * zoomChange).coerceIn(1f, maxScale)
+            videoScale = nextScale
             // Allow every corner to reach the screen center, clear of the round display's clipping.
             // Keeping the center within these bounds leaves part of the video visible at all times.
-            val panLimitX = if (videoScale > 1f) videoWidthPx * videoScale / 2f else 0f
-            val panLimitY = if (videoScale > 1f) videoHeightPx * videoScale / 2f else 0f
-            videoOffsetX = (videoOffsetX + panChange.x).coerceIn(-panLimitX, panLimitX)
-            videoOffsetY = (videoOffsetY + panChange.y).coerceIn(-panLimitY, panLimitY)
+            if (nextScale <= 1.01f) {
+                videoScale = 1f
+                videoOffsetX = 0f
+                videoOffsetY = 0f
+            } else {
+                val panLimitX = videoWidthPx * nextScale / 2f
+                val panLimitY = videoHeightPx * nextScale / 2f
+                videoOffsetX = (videoOffsetX + panChange.x).coerceIn(-panLimitX, panLimitX)
+                videoOffsetY = (videoOffsetY + panChange.y).coerceIn(-panLimitY, panLimitY)
+            }
+            if (kotlin.math.abs(zoomChange - 1f) > 0.01f) {
+                showZoomIndicator(videoScale)
+            }
         }
 
         // 使用 TextureView 来渲染视频，以便提取视频帧
@@ -564,7 +638,25 @@ fun VideoPlayerScreen(path: String?) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                // 只有控制栏隐藏时才允许缩放手势，避免与 Wear OS 右滑返回手势冲突
+                .requestFocusOnHierarchyActive()
+                .focusRequester(focusRequester)
+                .focusable()
+                .onRotaryScrollEvent { event ->
+                    val delta = event.verticalScrollPixels
+                    if (delta != 0f) {
+                        if (zoomMenuVisible || (!controlsVisible && videoScale > 1f)) {
+                            val step = if (delta > 0f) 0.25f else -0.25f
+                            applyScale(videoScale + step)
+                            if (zoomMenuVisible) showControls()
+                        } else {
+                            adjustVolume(if (delta > 0f) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER)
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                // 只有控制栏隐藏时才允许缩放/拖动手势，避免与 Wear OS 右滑返回手势冲突
                 .transformable(
                     state = transformState,
                     enabled = !controlsVisible && playback.playbackState != Player.STATE_IDLE
@@ -573,10 +665,14 @@ fun VideoPlayerScreen(path: String?) {
                 .pointerInput(playback.isPlaying) {
                     detectTapGestures(
                         onDoubleTap = {
-                            videoScale = 1f
-                            videoOffsetX = 0f
-                            videoOffsetY = 0f
-                            showControls()
+                            // 三段式双击缩放：1.0x -> 2.0x -> 3.0x -> 1.0x（与图片查看一致，单指即可缩放）
+                            val nextScale = when {
+                                videoScale < 1.8f -> 2.0f
+                                videoScale < 2.8f -> 3.0f
+                                else -> 1.0f
+                            }
+                            applyScale(nextScale)
+                            if (nextScale > 1f) hideControls() else showControls()
                         },
                         onTap = {
                             if (playback.playbackState != Player.STATE_IDLE) {
@@ -645,18 +741,85 @@ fun VideoPlayerScreen(path: String?) {
                         .height(controlDiameter * 0.15f),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (speedMenuVisible) {
+                    when {
+                        speedMenuVisible -> {
                             PlaybackSpeedSlider(
-                            speed = playbackSpeed,
-                            primaryColor = primaryButtonColor,
-                            onSpeedChange = { speed ->
-                                playbackSpeed = speed
-                                // 使用 PlaybackParameters 来同时设置速度和音高，避免音画不同步
-                                exoPlayer.playbackParameters = PlaybackParameters(speed)
-                                showControls()
-                            },
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp)
-                        )
+                                speed = playbackSpeed,
+                                primaryColor = primaryButtonColor,
+                                onSpeedChange = { speed ->
+                                    playbackSpeed = speed
+                                    // 使用 PlaybackParameters 来同时设置速度和音高，避免音画不同步
+                                    exoPlayer.playbackParameters = PlaybackParameters(speed)
+                                    showControls()
+                                },
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp)
+                            )
+                        }
+                        zoomMenuVisible -> {
+                            val zoomMiniButtonSize = minOf(controlDiameter * 0.14f, 30.dp)
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilledIconButton(
+                                    onClick = {
+                                        applyScale(videoScale - 0.5f)
+                                        showControls()
+                                    },
+                                    enabled = videoScale > 1.01f,
+                                    modifier = Modifier.size(zoomMiniButtonSize),
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = secondaryButtonColor,
+                                        contentColor = secondaryContentColor
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ZoomOut,
+                                        contentDescription = stringResource(R.string.video_zoom_out),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                FilledIconButton(
+                                    onClick = {
+                                        applyScale(1f)
+                                        showControls()
+                                    },
+                                    enabled = videoScale > 1.01f || videoOffsetX != 0f || videoOffsetY != 0f,
+                                    modifier = Modifier
+                                        .height(zoomMiniButtonSize)
+                                        .width(zoomMiniButtonSize * 1.6f),
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = if (videoScale > 1.01f) primaryButtonColor else secondaryButtonColor,
+                                        contentColor = if (videoScale > 1.01f) primaryContentColor else secondaryContentColor
+                                    )
+                                ) {
+                                    Text(
+                                        text = String.format(Locale.ROOT, "%.1fx", videoScale),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
+                                FilledIconButton(
+                                    onClick = {
+                                        applyScale(videoScale + 0.5f)
+                                        showControls()
+                                    },
+                                    enabled = videoScale < maxScale - 0.01f,
+                                    modifier = Modifier.size(zoomMiniButtonSize),
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = secondaryButtonColor,
+                                        contentColor = secondaryContentColor
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ZoomIn,
+                                        contentDescription = stringResource(R.string.video_zoom_in),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -753,9 +916,10 @@ fun VideoPlayerScreen(path: String?) {
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val row2ButtonSize = minOf(controlDiameter * 0.19f, 36.dp)
                     FilledIconButton(
                         onClick = { adjustVolume(AudioManager.ADJUST_LOWER) },
-                        modifier = Modifier.size(compactButtonSize),
+                        modifier = Modifier.size(row2ButtonSize),
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = secondaryButtonColor,
                             contentColor = secondaryContentColor
@@ -764,17 +928,35 @@ fun VideoPlayerScreen(path: String?) {
                     FilledIconButton(
                         onClick = {
                             speedMenuVisible = !speedMenuVisible
+                            if (speedMenuVisible) zoomMenuVisible = false
                             showControls()
                         },
-                        modifier = Modifier.size(compactButtonSize),
+                        modifier = Modifier.size(row2ButtonSize),
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = if (speedMenuVisible) primaryButtonColor else secondaryButtonColor,
                             contentColor = if (speedMenuVisible) primaryContentColor else secondaryContentColor
                         )
                     ) { Text(text = "${playbackSpeed}x", style = MaterialTheme.typography.labelSmall) }
                     FilledIconButton(
+                        onClick = {
+                            zoomMenuVisible = !zoomMenuVisible
+                            if (zoomMenuVisible) speedMenuVisible = false
+                            showControls()
+                        },
+                        modifier = Modifier.size(row2ButtonSize),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (zoomMenuVisible || videoScale > 1.01f) primaryButtonColor else secondaryButtonColor,
+                            contentColor = if (zoomMenuVisible || videoScale > 1.01f) primaryContentColor else secondaryContentColor
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ZoomIn,
+                            contentDescription = stringResource(R.string.video_zoom_in)
+                        )
+                    }
+                    FilledIconButton(
                         onClick = { adjustVolume(AudioManager.ADJUST_RAISE) },
-                        modifier = Modifier.size(compactButtonSize),
+                        modifier = Modifier.size(row2ButtonSize),
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = secondaryButtonColor,
                             contentColor = secondaryContentColor
@@ -819,9 +1001,11 @@ fun VideoPlayerScreen(path: String?) {
                 )
             }
         }
-        volumePercent?.let { percent ->
+        val topOverlayLabel = volumePercent?.let { stringResource(R.string.video_volume_percent, it) }
+            ?: zoomIndicatorLabel?.let { stringResource(R.string.video_zoom_level, it) }
+        topOverlayLabel?.let { label ->
             Text(
-                text = stringResource(R.string.video_volume_percent, percent),
+                text = label,
                 color = Color.White,
                 style = MaterialTheme.typography.labelSmall,
                 textAlign = TextAlign.Center,

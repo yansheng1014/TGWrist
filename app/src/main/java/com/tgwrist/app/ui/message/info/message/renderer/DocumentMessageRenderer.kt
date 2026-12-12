@@ -28,9 +28,11 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,9 +68,14 @@ import com.tgwrist.app.R
 import com.tgwrist.app.TGWrist
 import com.tgwrist.app.data.MediaPickerRequest
 import com.tgwrist.app.data.MediaPickerType
+import com.tgwrist.app.media.TdlibVideoUri
 import com.tgwrist.app.runtime.ChatMessagesRepository
+import com.tgwrist.app.runtime.Config
 import com.tgwrist.app.runtime.TgClient
 import com.tgwrist.app.ui.Destinations
+import com.tgwrist.app.ui.DirectVideoPreviewCard
+import com.tgwrist.app.ui.isPlayableVideoDocument
+import com.tgwrist.app.ui.isStaticImageThumbnail
 import com.tgwrist.app.ui.chat.buildMediaInputMessage
 import com.tgwrist.app.ui.chat.resolveContentUriToFile
 import com.tgwrist.app.ui.message.info.DeleteMessageButton
@@ -119,6 +126,7 @@ fun DocumentMessageRenderer(
     val navController = messageRenderContext.navController
     val coroutineScope = rememberCoroutineScope()
     val appState = LocalGlobalAppState.current
+    val onlinePlaybackEnabled by Config.isOnlineVideoPlaybackEnabledFlow.collectAsState()
 
     val isEditing = remember { mutableStateOf(false) }
     val editText = remember { mutableStateOf("") }
@@ -138,6 +146,41 @@ fun DocumentMessageRenderer(
             mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
     }
 
+    // 是否为可预览播放的视频文件
+    val isVideoDocument = remember(fileName, mimeType) {
+        isPlayableVideoDocument(mimeType, fileName)
+    }
+
+    // 视频文档缩略图下载
+    val docThumbFile = remember(document.thumbnail, isVideoDocument) {
+        if (isVideoDocument) document.thumbnail?.takeIf { it.isStaticImageThumbnail() }?.file else null
+    }
+    var docThumbnailUrl by remember { mutableStateOf("") }
+    var docThumbnailProgress by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(docThumbFile?.id) {
+        docThumbFile?.let { file ->
+            if (file.local.isDownloadingCompleted) {
+                docThumbnailUrl = file.local.path
+                docThumbnailProgress = 1f
+            } else {
+                TgClient.send(TdApi.DownloadFile(file.id, 30, 0, 0, false)) { result ->
+                    if (result is TdApi.File) {
+                        docThumbnailProgress = calculateProgress(
+                            result.local.downloadedSize,
+                            result.size,
+                            result.expectedSize
+                        )
+                        if (result.local.isDownloadingCompleted) {
+                            docThumbnailUrl = result.local.path
+                            docThumbnailProgress = 1f
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 字符串变量
     val copiedClipboard = stringResource(R.string.Copied_clipboard)
     val strFileSavedToPath = stringResource(R.string.file_saved_to_path)
@@ -151,6 +194,7 @@ fun DocumentMessageRenderer(
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var fileLocalPath by remember { mutableStateOf("") }
     var isDownloading by remember { mutableStateOf(false) }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
 
     // 保存状态
     var isSaved by remember { mutableStateOf(false) }
@@ -199,6 +243,17 @@ fun DocumentMessageRenderer(
     // ========== 订阅文件下载更新 ==========
     LaunchedEffect(Unit) {
         TgClient.subscribe(TdApi.UpdateFile::class.java, lifecycleOwner) { update ->
+            if (update.file.id == docThumbFile?.id) {
+                docThumbnailProgress = calculateProgress(
+                    update.file.local.downloadedSize,
+                    update.file.size,
+                    update.file.expectedSize
+                )
+                if (update.file.local.isDownloadingCompleted) {
+                    docThumbnailUrl = update.file.local.path
+                    docThumbnailProgress = 1f
+                }
+            }
             if (update.file.id == fileId) {
                 downloadProgress = calculateProgress(
                     update.file.local.downloadedSize,
@@ -206,8 +261,8 @@ fun DocumentMessageRenderer(
                     update.file.expectedSize
                 )
 
-                // 文件开始下载 → 切换到进度条
-                if (update.file.local.isDownloadingActive) {
+                // 文件开始下载 → 切换到进度条（内嵌流式预览期间不切为全量下载态）
+                if (update.file.local.isDownloadingActive && !isPreviewPlaying) {
                     isDownloading = true
                 }
 
@@ -223,6 +278,7 @@ fun DocumentMessageRenderer(
 
     // ========== 开始下载文件 ==========
     fun startDownload() {
+        isPreviewPlaying = false
         isDownloading = true
         TgClient.send(
             TdApi.DownloadFile(fileId, 28, 0, 0, false)
@@ -408,6 +464,32 @@ fun DocumentMessageRenderer(
         performInstall()
     }
 
+    val videoPlaybackTarget = remember(isVideoDocument, fileLocalPath, onlinePlaybackEnabled, fileId, fileSize, mimeType) {
+        if (!isVideoDocument) return@remember null
+        when {
+            fileLocalPath.isNotBlank() && File(fileLocalPath).exists() -> fileLocalPath
+            onlinePlaybackEnabled -> {
+                val size = document.document.size.takeIf { it > 0L } ?: document.document.expectedSize
+                TdlibVideoUri.build(
+                    fileId = fileId,
+                    size = size,
+                    durationSeconds = 0,
+                    mimeType = mimeType.takeIf { it.startsWith("video/", ignoreCase = true) } ?: "video/mp4",
+                )
+            }
+            else -> null
+        }
+    }
+
+    fun openVideoFullscreen(startPosMs: Long = 0L) {
+        val target = videoPlaybackTarget ?: return
+        isPreviewPlaying = false
+        if (TdlibVideoUri.isTdlibUri(target) && isDownloading) {
+            cancelDownload()
+        }
+        navController.navigate(Destinations.videoView(target, startPositionMs = startPosMs))
+    }
+
     // ========== UI ==========
     val listState = rememberTransformingLazyColumnState()
     val overscroll = rememberOverscrollEffect()
@@ -448,6 +530,31 @@ fun DocumentMessageRenderer(
                             textAlign = TextAlign.Center,
                         )
                     }
+                }
+            }
+
+            // ========== 视频文档直接预览卡片 ==========
+            if (isVideoDocument) {
+                item(key = "video_doc_preview") {
+                    DirectVideoPreviewCard(
+                        playbackTarget = videoPlaybackTarget,
+                        thumbnailPath = docThumbnailUrl,
+                        thumbnailProgress = docThumbnailProgress,
+                        minithumbnailBytes = document.minithumbnail?.data,
+                        durationSeconds = 0,
+                        videoWidth = document.thumbnail?.width ?: 0,
+                        videoHeight = document.thumbnail?.height ?: 0,
+                        isCircular = false,
+                        isPreviewPlaying = isPreviewPlaying,
+                        onPreviewPlayingChange = { isPreviewPlaying = it },
+                        onBeforeStartPlayback = {
+                            if (videoPlaybackTarget != null && TdlibVideoUri.isTdlibUri(videoPlaybackTarget) && isDownloading) {
+                                cancelDownload()
+                            }
+                        },
+                        onOpenFullscreen = { posMs -> openVideoFullscreen(posMs) },
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
                 }
             }
 
@@ -527,6 +634,34 @@ fun DocumentMessageRenderer(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Cancel"
+                            )
+                        },
+                        transformation = SurfaceTransformation(transformationSpec),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec)
+                    )
+                }
+            }
+
+            // ========== 视频文档在线/本地播放按钮 ==========
+            if (isVideoDocument && videoPlaybackTarget != null && !isDownloading) {
+                val isLocalReady = fileLocalPath.isNotBlank() && File(fileLocalPath).exists()
+                item(key = "play_video_doc_button") {
+                    FilledTonalButton(
+                        onClick = { openVideoFullscreen() },
+                        label = {
+                            Text(
+                                text = stringResource(
+                                    if (isLocalReady) R.string.play_video else R.string.play_video_online
+                                ),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayCircle,
+                                contentDescription = "Play video"
                             )
                         },
                         transformation = SurfaceTransformation(transformationSpec),

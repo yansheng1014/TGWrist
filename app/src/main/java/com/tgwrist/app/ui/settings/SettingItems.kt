@@ -90,7 +90,7 @@ fun buildSettingItems(
             rebuildAfterAction = true
         ),
         // 开启在线视频播放
-        /*SettingItem.Switch(
+        SettingItem.Switch(
             isSelected = Config.isOnlineVideoPlaybackEnabled,
             onCheckedChange = { enabled ->
                 Config.isOnlineVideoPlaybackEnabled = enabled
@@ -99,7 +99,7 @@ fun buildSettingItems(
             icon = { Icon(Icons.Rounded.Theaters, contentDescription = null) },
             descriptionRes = context.getString(R.string.online_video_playback_desc),
             rebuildAfterAction = true
-        ),*/
+        ),
         // 增强通话通知权限获取
         /*SettingItem.Click(
             titleRes = R.string.Enhanced_call_notification,

@@ -6,29 +6,24 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberOverscrollEffect
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,9 +32,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -57,12 +49,13 @@ import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
-import coil.compose.rememberAsyncImagePainter
-import coil.request.ImageRequest
-import coil.size.Size
 import com.tgwrist.app.R
+import com.tgwrist.app.media.TdlibVideoUri
+import com.tgwrist.app.runtime.Config
 import com.tgwrist.app.runtime.TgClient
 import com.tgwrist.app.ui.Destinations
+import com.tgwrist.app.ui.DirectVideoPreviewCard
+import com.tgwrist.app.ui.isStaticImageThumbnail
 import com.tgwrist.app.ui.message.info.DeleteMessageButton
 import com.tgwrist.app.ui.message.info.ForwardMessageButton
 import com.tgwrist.app.ui.message.info.ReplyMessageButton
@@ -123,10 +116,11 @@ fun VideoNoteMessageRenderer(
     val lifecycleOwner = LocalLifecycleOwner.current
     val navController = messageRenderContext.navController
     val coroutineScope = rememberCoroutineScope()
+    val onlinePlaybackEnabled by Config.isOnlineVideoPlaybackEnabledFlow.collectAsState()
 
     val videoNote = remember(content.videoNote) { content.videoNote }
     val isSecret = remember(content.isSecret) { content.isSecret }
-    val isViewed = remember(content.isViewed) { content.isViewed }
+    var isViewed by remember(content.isViewed) { mutableStateOf(content.isViewed) }
     val durationSec = remember(videoNote) { videoNote?.duration ?: 0 }
     val durationText = remember(durationSec) { videoNoteFormatDuration(durationSec) }
 
@@ -141,7 +135,9 @@ fun VideoNoteMessageRenderer(
     val strNoAppToOpen = stringResource(R.string.no_app_to_open)
 
     // ========== 缩略图下载 ==========
-    val thumbnail = remember(videoNote?.thumbnail) { videoNote?.thumbnail }
+    val thumbnail = remember(videoNote?.thumbnail) {
+        videoNote?.thumbnail?.takeIf { it.isStaticImageThumbnail() }
+    }
     var thumbnailFileUrl by remember { mutableStateOf("") }
     var thumbnailDownloadProgress by remember { mutableFloatStateOf(0f) }
 
@@ -175,6 +171,7 @@ fun VideoNoteMessageRenderer(
     var videoFileUrl by remember { mutableStateOf("") }
     var videoDownloadProgress by remember { mutableFloatStateOf(0f) }
     var isDownloading by remember { mutableStateOf(false) }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
 
     // 保存到媒体库状态
     var isSaving by remember { mutableStateOf(false) }
@@ -243,7 +240,7 @@ fun VideoNoteMessageRenderer(
                         update.file.size,
                         update.file.expectedSize
                     )
-                    if (update.file.local.isDownloadingActive) {
+                    if (update.file.local.isDownloadingActive && !isPreviewPlaying) {
                         isDownloading = true
                     }
                     if (update.file.local.isDownloadingCompleted) {
@@ -258,6 +255,7 @@ fun VideoNoteMessageRenderer(
 
     // ========== 开始下载视频 ==========
     fun startDownload() {
+        isPreviewPlaying = false
         video?.let {
             isDownloading = true
             TgClient.send(
@@ -381,6 +379,43 @@ fun VideoNoteMessageRenderer(
         }
     }
 
+    val streamingUri = remember(video?.id, videoFileSize, durationSec) {
+        video?.let {
+            val size = it.size.takeIf { value -> value > 0L } ?: it.expectedSize
+            TdlibVideoUri.build(
+                fileId = it.id,
+                size = size,
+                durationSeconds = durationSec,
+                mimeType = mimeType,
+            )
+        }
+    }
+
+    val playbackTarget = remember(videoFileUrl, onlinePlaybackEnabled, streamingUri) {
+        when {
+            videoFileUrl.isNotBlank() && File(videoFileUrl).exists() -> videoFileUrl
+            onlinePlaybackEnabled -> streamingUri
+            else -> null
+        }
+    }
+
+    fun markViewedIfNeeded() {
+        if (!isViewed) {
+            isViewed = true
+            TgClient.send(TdApi.OpenMessageContent(messageRenderContext.chatId, messageRenderContext.messageId))
+        }
+    }
+
+    fun openFullscreenPlayer(startPosMs: Long = 0L) {
+        val target = playbackTarget ?: return
+        isPreviewPlaying = false
+        markViewedIfNeeded()
+        if (TdlibVideoUri.isTdlibUri(target) && isDownloading) {
+            cancelDownload()
+        }
+        navController.navigate(Destinations.videoView(target, startPositionMs = startPosMs))
+    }
+
     // ========== UI ==========
     val listState = rememberTransformingLazyColumnState()
     val overscroll = rememberOverscrollEffect()
@@ -398,60 +433,30 @@ fun VideoNoteMessageRenderer(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // ========== 圆形缩略图（含 secret 蒙层） ==========
+            // ========== 圆形直接预览与内嵌播放（含 secret 蒙层） ==========
             item(key = "thumbnail") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (thumbnailFileUrl.isNotBlank()) {
-                            Image(
-                                painter = rememberAsyncImagePainter(
-                                    model = ImageRequest.Builder(context)
-                                        .data(thumbnailFileUrl)
-                                        .size(Size.ORIGINAL)
-                                        .build()
-                                ),
-                                contentDescription = "VideoNote_Thumbnail",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            CircularProgressIndicator(
-                                progress = thumbnailDownloadProgress,
-                                modifier = Modifier.size(48.dp)
-                            )
+                DirectVideoPreviewCard(
+                    playbackTarget = playbackTarget,
+                    thumbnailPath = thumbnailFileUrl,
+                    thumbnailProgress = thumbnailDownloadProgress,
+                    minithumbnailBytes = videoNote?.minithumbnail?.data,
+                    durationSeconds = durationSec,
+                    videoWidth = videoNote?.length ?: 0,
+                    videoHeight = videoNote?.length ?: 0,
+                    isCircular = true,
+                    isHidden = isSecret && !isRevealed,
+                    onReveal = { isRevealed = true },
+                    isPreviewPlaying = isPreviewPlaying,
+                    onPreviewPlayingChange = { isPreviewPlaying = it },
+                    onBeforeStartPlayback = {
+                        markViewedIfNeeded()
+                        if (playbackTarget != null && TdlibVideoUri.isTdlibUri(playbackTarget) && isDownloading) {
+                            cancelDownload()
                         }
-
-                        // Secret 蒙层（点击揭示）
-                        if (isSecret && !isRevealed) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable { isRevealed = true },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    drawRect(color = Color.Black.copy(alpha = 0.55f))
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.Visibility,
-                                    contentDescription = "Reveal",
-                                    modifier = Modifier.size(48.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                    },
+                    onOpenFullscreen = { posMs -> openFullscreenPlayer(posMs) },
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
             }
 
             // ========== 时长 ==========
@@ -554,6 +559,35 @@ fun VideoNoteMessageRenderer(
                 }
             }
 
+            // ========== 在线播放按钮 ==========
+            if (onlinePlaybackEnabled &&
+                videoFileUrl.isBlank() &&
+                video?.local?.isDownloadingCompleted != true &&
+                (!isSecret || isRevealed)
+            ) {
+                item(key = "online_play_button") {
+                    FilledTonalButton(
+                        onClick = { openFullscreenPlayer() },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.play_video_online),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayCircle,
+                                contentDescription = "Play online",
+                            )
+                        },
+                        transformation = SurfaceTransformation(transformationSpec),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec)
+                    )
+                }
+            }
+
             // ========== 下载按钮 ==========
             if (videoFileUrl.isBlank() && !isDownloading) {
                 item(key = "download_button") {
@@ -583,9 +617,7 @@ fun VideoNoteMessageRenderer(
             if (videoFileUrl.isNotBlank() && !isDownloading && (!isSecret || isRevealed)) {
                 item(key = "play_button") {
                     FilledTonalButton(
-                        onClick = {
-                            navController.navigate(Destinations.videoView(videoFileUrl))
-                        },
+                        onClick = { openFullscreenPlayer() },
                         label = {
                             Text(
                                 text = stringResource(R.string.play_video),

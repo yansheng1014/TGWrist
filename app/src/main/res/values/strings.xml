@@ -103,6 +103,14 @@
     <string name="video_volume_down">Decrease volume</string>
     <string name="video_volume_up">Increase volume</string>
     <string name="video_volume_percent">Volume %1$d%%</string>
+    <string name="video_zoom_in">Zoom in</string>
+    <string name="video_zoom_out">Zoom out</string>
+    <string name="video_zoom_level">Zoom %1$s</string>
+    <string name="video_preview_play">Play preview</string>
+    <string name="video_fullscreen">Fullscreen</string>
+    <string name="video_mute">Mute</string>
+    <string name="video_unmute">Unmute</string>
+    <string name="video_reveal_spoiler">Reveal hidden video</string>
     <string name="file_size">Size</string>
     <string name="file_type">Type</string>
     <string name="download_file">Download</string>

@@ -3,6 +3,7 @@ package com.tgwrist.app.media
 import com.tgwrist.app.runtime.TgClient
 import org.drinkless.tdlib.TdApi
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -26,23 +27,47 @@ internal object TdlibFileStreamingManager {
         }.coerceAtLeast(0L)
 
     fun downloadRange(fileId: Int, offset: Long, limit: Long): TdApi.File =
-        await(TdApi.DownloadFile(fileId, 32, offset, limit, true)) { result ->
+        await(
+            query = TdApi.DownloadFile(fileId, 32, offset, limit, true),
+            onInterrupt = { cancelDownloadAsync(fileId) }
+        ) { result ->
             result as? TdApi.File
         }
 
+    /**
+     * Best-effort cancellation of an active streaming download so leaving the player
+     * or seeking does not keep consuming watch bandwidth in the background.
+     */
+    fun cancelDownloadAsync(fileId: Int) {
+        if (fileId <= 0) return
+        runCatching {
+            TgClient.send(TdApi.CancelDownloadFile(fileId, false))
+        }
+    }
+
     private fun <T> await(
         query: TdApi.Function<*>,
+        onInterrupt: (() -> Unit)? = null,
         mapper: (TdApi.Object) -> T?,
     ): T {
+        if (Thread.currentThread().isInterrupted) {
+            onInterrupt?.invoke()
+            throw InterruptedIOException("TDLib request interrupted before dispatch: ${query.javaClass.simpleName}")
+        }
+
         val latch = CountDownLatch(1)
         var value: T? = null
         var error: Throwable? = null
 
         TgClient.send(query) { result ->
             try {
-                value = mapper(result)
-                if (value == null) {
-                    error = IOException("TDLib request failed: ${result.javaClass.simpleName}")
+                if (result is TdApi.Error) {
+                    error = IOException("TDLib error ${result.code}: ${result.message}")
+                } else {
+                    value = mapper(result)
+                    if (value == null) {
+                        error = IOException("TDLib request failed: ${result.javaClass.simpleName}")
+                    }
                 }
             } catch (throwable: Throwable) {
                 error = throwable
@@ -51,10 +76,24 @@ internal object TdlibFileStreamingManager {
             }
         }
 
-        if (!latch.await(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+        val completed = try {
+            latch.await(REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            onInterrupt?.invoke()
+            throw InterruptedIOException("TDLib request interrupted: ${query.javaClass.simpleName}").apply {
+                initCause(interrupted)
+            }
+        }
+
+        if (!completed) {
+            onInterrupt?.invoke()
             throw IOException("TDLib request timed out: ${query.javaClass.simpleName}")
         }
-        error?.let { throw IOException("TDLib request failed: ${query.javaClass.simpleName}", it) }
+        error?.let {
+            if (it is IOException) throw it
+            throw IOException("TDLib request failed: ${query.javaClass.simpleName}", it)
+        }
         @Suppress("UNCHECKED_CAST")
         return value as T
     }

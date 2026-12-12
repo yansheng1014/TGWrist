@@ -17,7 +17,7 @@ object Destinations {
     const val LOGIN = "login"
     const val CALL = "call"
     const val IMG_VIEW = "IMGView/{path}"
-    const val VIDEO_VIEW = "VideoView/{path}"
+    const val VIDEO_VIEW = "VideoView/{path}?pos={pos}"
     const val TEXT_VIEW = "TextView?text={text}&textId={textId}"
     const val MESSAGE_INFO = "messageInfo/{chatId}/{key}/{showMsgsInfo}"
     const val MEDIA_PICKER = "mediaPicker"
@@ -33,9 +33,13 @@ object Destinations {
         val encoded = path?.let { Uri.encode(it) } ?: ""
         return "IMGView/$encoded"
     }
-    fun videoView(path: String?): String {
+    fun videoView(path: String?, startPositionMs: Long = 0L): String {
         val encoded = path?.let { Uri.encode(it) } ?: ""
-        return "VideoView/$encoded"
+        return if (startPositionMs > 0L) {
+            "VideoView/$encoded?pos=$startPositionMs"
+        } else {
+            "VideoView/$encoded"
+        }
     }
     fun textView(text: String): String {
         val encoded = Uri.encode(text)

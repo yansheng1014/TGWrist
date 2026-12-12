@@ -386,10 +386,17 @@ class MainActivity : ComponentActivity() {
                             // 视频播放页面
                             composable(
                                 route = Destinations.VIDEO_VIEW,
-                                arguments = listOf(navArgument("path") { type = NavType.StringType }),
+                                arguments = listOf(
+                                    navArgument("path") { type = NavType.StringType },
+                                    navArgument("pos") {
+                                        type = NavType.LongType
+                                        defaultValue = 0L
+                                    }
+                                ),
                             ) { backStackEntry ->
                                 val path = backStackEntry.arguments?.getString("path")?.let { Uri.decode(it) }
-                                VideoPlayerScreen(path)
+                                val startPositionMs = backStackEntry.arguments?.getLong("pos", 0L) ?: 0L
+                                VideoPlayerScreen(path, startPositionMs = startPositionMs)
                             }
 
                             // 文本展示页面

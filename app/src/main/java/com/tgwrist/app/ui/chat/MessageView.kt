@@ -1,5 +1,6 @@
 package com.tgwrist.app.ui.chat
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
@@ -7,27 +8,44 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.HistoryToggleOff
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
@@ -43,14 +61,24 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
+import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
+import coil.size.Size
 import com.tgwrist.app.R
+import com.tgwrist.app.media.TdlibVideoUri
 import com.tgwrist.app.runtime.Config
 import com.tgwrist.app.runtime.TgClient
 import com.tgwrist.app.ui.ThumbnailChatPhoto
+import com.tgwrist.app.ui.formatVideoPreviewDuration
+import com.tgwrist.app.ui.isPlayableVideoDocument
+import com.tgwrist.app.ui.isStaticImageThumbnail
 import com.tgwrist.app.utils.handleAllMessages
 import com.tgwrist.app.utils.time
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.drinkless.tdlib.TdApi
+import java.io.File
 import kotlin.coroutines.resume
 
 @Composable
@@ -61,8 +89,10 @@ fun MessageView(
     lastReadOutboxMessageId: Long = 0L,
     transformation: SurfaceTransformation?,
     selected: Boolean = false,
+    isSelectionMode: Boolean = false,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    onDirectPlayVideo: ((target: String, startPositionMs: Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val youString = stringResource(id = R.string.You)
@@ -364,5 +394,264 @@ fun MessageView(
             Text(timeText)
         },
         modifier = modifier
-    ) {}
+    ) {
+        val singleVideoMsg = remember(msgList) {
+            msgList.singleOrNull()?.takeIf { msg ->
+                when (val content = msg.content) {
+                    is TdApi.MessageVideo -> true
+                    is TdApi.MessageVideoNote -> content.videoNote != null
+                    is TdApi.MessageDocument -> isPlayableVideoDocument(
+                        content.document.mimeType,
+                        content.document.fileName
+                    )
+                    else -> false
+                }
+            }
+        }
+        if (singleVideoMsg != null) {
+            InlineChatVideoPreview(
+                message = singleVideoMsg,
+                chatId = chatObject.id,
+                isSelectionMode = isSelectionMode,
+                onFallbackClick = onClick,
+                onDirectPlayVideo = onDirectPlayVideo,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+    }
+}
+
+private data class ChatVideoPreviewMeta(
+    val thumbnailFile: TdApi.File?,
+    val minithumbnailBytes: ByteArray?,
+    val videoFile: TdApi.File?,
+    val mimeType: String,
+    val durationSeconds: Int,
+    val startPositionMs: Long,
+    val isCircular: Boolean,
+    val isHidden: Boolean,
+    val isUnviewedVideoNote: Boolean,
+)
+
+@Composable
+private fun InlineChatVideoPreview(
+    message: TdApi.Message,
+    chatId: Long,
+    isSelectionMode: Boolean,
+    onFallbackClick: () -> Unit,
+    onDirectPlayVideo: ((target: String, startPositionMs: Long) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val onlinePlaybackEnabled by Config.isOnlineVideoPlaybackEnabledFlow.collectAsState()
+
+    val meta = remember(message.id, message.content) {
+        when (val content = message.content) {
+            is TdApi.MessageVideo -> ChatVideoPreviewMeta(
+                thumbnailFile = content.cover?.sizes?.maxByOrNull { it.width * it.height }?.photo
+                    ?: content.video.thumbnail?.takeIf { it.isStaticImageThumbnail() }?.file,
+                minithumbnailBytes = content.video.minithumbnail?.data,
+                videoFile = content.video.video,
+                mimeType = content.video.mimeType.ifBlank { "video/mp4" },
+                durationSeconds = content.video.duration,
+                startPositionMs = content.startTimestamp.coerceAtLeast(0) * 1000L,
+                isCircular = false,
+                isHidden = content.hasSpoiler || content.isSecret,
+                isUnviewedVideoNote = false,
+            )
+            is TdApi.MessageVideoNote -> {
+                val note = content.videoNote
+                ChatVideoPreviewMeta(
+                    thumbnailFile = note?.thumbnail?.takeIf { it.isStaticImageThumbnail() }?.file,
+                    minithumbnailBytes = note?.minithumbnail?.data,
+                    videoFile = note?.video,
+                    mimeType = "video/mp4",
+                    durationSeconds = note?.duration ?: 0,
+                    startPositionMs = 0L,
+                    isCircular = true,
+                    isHidden = content.isSecret,
+                    isUnviewedVideoNote = !content.isViewed,
+                )
+            }
+            is TdApi.MessageDocument -> {
+                val doc = content.document
+                ChatVideoPreviewMeta(
+                    thumbnailFile = doc.thumbnail?.takeIf { it.isStaticImageThumbnail() }?.file,
+                    minithumbnailBytes = doc.minithumbnail?.data,
+                    videoFile = doc.document,
+                    mimeType = doc.mimeType.takeIf { it.startsWith("video/", ignoreCase = true) } ?: "video/mp4",
+                    durationSeconds = 0,
+                    startPositionMs = 0L,
+                    isCircular = false,
+                    isHidden = false,
+                    isUnviewedVideoNote = false,
+                )
+            }
+            else -> null
+        }
+    } ?: return
+
+    val miniBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = meta.minithumbnailBytes) {
+        val bytes = meta.minithumbnailBytes
+        value = if (bytes != null && bytes.isNotEmpty()) {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+        } else {
+            null
+        }
+    }
+
+    var thumbnailPath by remember(meta.thumbnailFile?.id) {
+        mutableStateOf(
+            meta.thumbnailFile?.local
+                ?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }
+                ?.path
+                .orEmpty()
+        )
+    }
+
+    LaunchedEffect(meta.thumbnailFile?.id) {
+        val file = meta.thumbnailFile ?: return@LaunchedEffect
+        if (file.local.isDownloadingCompleted && file.local.path.isNotBlank()) {
+            thumbnailPath = file.local.path
+            return@LaunchedEffect
+        }
+        val downloaded = suspendCancellableCoroutine<String?> { cont ->
+            TgClient.send(TdApi.DownloadFile(file.id, 10, 0, 0, true)) { res ->
+                if (!cont.isActive) return@send
+                val path = (res as? TdApi.File)?.local
+                    ?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }
+                    ?.path
+                cont.resume(path)
+            }
+        }
+        if (!downloaded.isNullOrBlank()) {
+            thumbnailPath = downloaded
+        }
+    }
+
+    val playbackTarget = remember(meta.videoFile, onlinePlaybackEnabled, meta.durationSeconds, meta.mimeType, meta.startPositionMs) {
+        val file = meta.videoFile ?: return@remember null
+        val localPath = file.local?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }?.path
+        when {
+            localPath != null && File(localPath).exists() -> localPath
+            onlinePlaybackEnabled -> {
+                val size = file.size.takeIf { it > 0L } ?: file.expectedSize
+                TdlibVideoUri.build(
+                    fileId = file.id,
+                    size = size,
+                    durationSeconds = meta.durationSeconds,
+                    mimeType = meta.mimeType,
+                    startPositionMs = meta.startPositionMs,
+                )
+            }
+            else -> null
+        }
+    }
+
+    val canDirectPlay = !isSelectionMode && !meta.isHidden && playbackTarget != null && onDirectPlayVideo != null
+    val containerShape = if (meta.isCircular) CircleShape else RoundedCornerShape(12.dp)
+
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = (if (meta.isCircular) {
+                Modifier.size(84.dp)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .height(84.dp)
+            })
+                .clip(containerShape)
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable {
+                    if (canDirectPlay) {
+                        if (meta.isUnviewedVideoNote) {
+                            TgClient.send(TdApi.OpenMessageContent(chatId, message.id))
+                        }
+                        onDirectPlayVideo?.invoke(playbackTarget!!, meta.startPositionMs)
+                    } else {
+                        onFallbackClick()
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (miniBitmap != null) {
+                Image(
+                    bitmap = miniBitmap!!,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            if (thumbnailPath.isNotBlank()) {
+                Image(
+                    painter = rememberAsyncImagePainter(
+                        model = ImageRequest.Builder(context)
+                            .data(thumbnailPath)
+                            .size(Size.ORIGINAL)
+                            .build()
+                    ),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            if (meta.isHidden) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Visibility,
+                        contentDescription = stringResource(R.string.video_reveal_spoiler),
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(R.string.video_preview_play),
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            if (meta.durationSeconds > 0 && !meta.isHidden) {
+                Text(
+                    text = formatVideoPreviewDuration(meta.durationSeconds),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .align(if (meta.isCircular) Alignment.BottomCenter else Alignment.BottomEnd)
+                        .padding(
+                            horizontal = 6.dp,
+                            vertical = if (meta.isCircular) 4.dp else 5.dp
+                        )
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.58f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
+    }
 }

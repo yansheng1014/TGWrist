@@ -6,11 +6,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,9 +50,6 @@ import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
-import coil.compose.rememberAsyncImagePainter
-import coil.request.ImageRequest
-import coil.size.Size
 import com.tgwrist.app.R
 import com.tgwrist.app.TGWrist
 import com.tgwrist.app.data.MediaPickerRequest
@@ -64,6 +59,9 @@ import com.tgwrist.app.runtime.Config
 import com.tgwrist.app.runtime.TgClient
 import com.tgwrist.app.media.TdlibVideoUri
 import com.tgwrist.app.ui.Destinations
+import com.tgwrist.app.ui.DirectVideoPreviewCard
+import com.tgwrist.app.ui.formatVideoPreviewDuration
+import com.tgwrist.app.ui.isStaticImageThumbnail
 import com.tgwrist.app.ui.chat.buildMediaInputMessage
 import com.tgwrist.app.ui.chat.resolveContentUriToFile
 import com.tgwrist.app.ui.message.info.DeleteMessageButton
@@ -129,16 +127,19 @@ fun VideoMessageRenderer(
     val strSavedToMediaLibrary = stringResource(R.string.saved_to_media_library)
     val strNoAppToOpen = stringResource(R.string.no_app_to_open)
 
-    // ========== 缩略图下载 ==========
+    // ========== 缩略图下载（优先静态封面/图片缩略图） ==========
     var thumbnailDownloadProgress by remember { mutableFloatStateOf(0f) }
-    val thumbnail = remember(content.video.thumbnail) { content.video.thumbnail }
+    val previewThumbFile = remember(content.cover, content.video.thumbnail) {
+        content.cover?.sizes?.maxByOrNull { it.width * it.height }?.photo
+            ?: content.video.thumbnail?.takeIf { it.isStaticImageThumbnail() }?.file
+    }
     var thumbnailFileUrl by remember { mutableStateOf("") }
 
-    LaunchedEffect(thumbnail?.file?.id) {
-        thumbnail?.let {
-            if (!thumbnail.file.local.isDownloadingCompleted) {
+    LaunchedEffect(previewThumbFile?.id) {
+        previewThumbFile?.let { file ->
+            if (!file.local.isDownloadingCompleted) {
                 TgClient.send(
-                    TdApi.DownloadFile(thumbnail.file.id, 30, 0, 0, false)
+                    TdApi.DownloadFile(file.id, 30, 0, 0, false)
                 ) { result ->
                     if (result is TdApi.File) {
                         thumbnailDownloadProgress = calculateProgress(
@@ -152,7 +153,7 @@ fun VideoMessageRenderer(
                     }
                 }
             } else {
-                thumbnailFileUrl = thumbnail.file.local.path
+                thumbnailFileUrl = file.local.path
             }
         }
     }
@@ -162,6 +163,11 @@ fun VideoMessageRenderer(
     val video = remember(content.video.video) { content.video.video }
     var videoFileUrl by remember { mutableStateOf("") }
     var isDownloading by remember { mutableStateOf(false) }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
+    val isHiddenContent = remember(content.hasSpoiler, content.isSecret) {
+        content.hasSpoiler || content.isSecret
+    }
+    var isRevealed by remember(isHiddenContent) { mutableStateOf(!isHiddenContent) }
 
     // 保存到媒体库状态
     var isSaving by remember { mutableStateOf(false) }
@@ -208,7 +214,7 @@ fun VideoMessageRenderer(
     LaunchedEffect(Unit) {
         TgClient.subscribe(TdApi.UpdateFile::class.java, lifecycleOwner) { update ->
             when (update.file.id) {
-                thumbnail?.file?.id -> {
+                previewThumbFile?.id -> {
                     thumbnailDownloadProgress = calculateProgress(
                         update.file.local.downloadedSize,
                         update.file.size,
@@ -225,7 +231,7 @@ fun VideoMessageRenderer(
                         update.file.size,
                         update.file.expectedSize
                     )
-                    if (update.file.local.isDownloadingActive) {
+                    if (update.file.local.isDownloadingActive && !isPreviewPlaying) {
                         isDownloading = true
                     }
                     if (update.file.local.isDownloadingCompleted) {
@@ -240,6 +246,7 @@ fun VideoMessageRenderer(
 
     // ========== 开始下载视频 ==========
     fun startDownload() {
+        isPreviewPlaying = false
         video?.let {
             isDownloading = true
             TgClient.send(
@@ -361,6 +368,45 @@ fun VideoMessageRenderer(
         }
     }
 
+    val streamingUri = remember(video?.id, videoFileSize, content.video.duration, mimeType, content.startTimestamp) {
+        video?.let {
+            val size = it.size.takeIf { value -> value > 0L } ?: it.expectedSize
+            TdlibVideoUri.build(
+                fileId = it.id,
+                size = size,
+                durationSeconds = content.video.duration,
+                mimeType = mimeType,
+                startPositionMs = content.startTimestamp.coerceAtLeast(0) * 1000L,
+            )
+        }
+    }
+
+    val playbackTarget = remember(videoFileUrl, onlinePlaybackEnabled, streamingUri) {
+        when {
+            videoFileUrl.isNotBlank() && File(videoFileUrl).exists() -> videoFileUrl
+            onlinePlaybackEnabled -> streamingUri
+            else -> null
+        }
+    }
+
+    fun openFullscreenPlayer(startPosMs: Long = 0L) {
+        val target = playbackTarget ?: return
+        isPreviewPlaying = false
+        if (TdlibVideoUri.isTdlibUri(target) && isDownloading) {
+            cancelDownload()
+        }
+        val effectiveStart = startPosMs.takeIf { it > 0L }
+            ?: (content.startTimestamp.coerceAtLeast(0) * 1000L)
+        navController.navigate(Destinations.videoView(target, startPositionMs = effectiveStart))
+    }
+
+    val metaLine = remember(content.video.duration, videoFileSize, fileSizeText) {
+        buildList {
+            if (content.video.duration > 0) add(formatVideoPreviewDuration(content.video.duration))
+            if (videoFileSize > 0) add(fileSizeText)
+        }.joinToString(" · ")
+    }
+
     // ========== UI ==========
     val listState = rememberTransformingLazyColumnState()
     val overscroll = rememberOverscrollEffect()
@@ -378,40 +424,36 @@ fun VideoMessageRenderer(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // ========== 视频缩略图 ==========
+            // ========== 视频直接预览与内嵌播放卡片 ==========
             item(key = "thumbnail") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (thumbnailFileUrl.isNotBlank()) {
-                        Image(
-                            painter = rememberAsyncImagePainter(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(thumbnailFileUrl)
-                                    .size(Size.ORIGINAL)
-                                    .build()
-                            ),
-                            contentDescription = "Video_Thumbnail",
-                            modifier = Modifier.aspectRatio(1f)
-                        )
-                    } else {
-                        // 缩略图加载中
-                        CircularProgressIndicator(
-                            progress = thumbnailDownloadProgress,
-                            modifier = Modifier.size(48.dp)
-                        )
-                    }
-                }
+                DirectVideoPreviewCard(
+                    playbackTarget = playbackTarget,
+                    thumbnailPath = thumbnailFileUrl,
+                    thumbnailProgress = thumbnailDownloadProgress,
+                    minithumbnailBytes = content.video.minithumbnail?.data,
+                    durationSeconds = content.video.duration,
+                    videoWidth = content.video.width,
+                    videoHeight = content.video.height,
+                    isCircular = false,
+                    isHidden = isHiddenContent && !isRevealed,
+                    onReveal = { isRevealed = true },
+                    isPreviewPlaying = isPreviewPlaying,
+                    onPreviewPlayingChange = { isPreviewPlaying = it },
+                    onBeforeStartPlayback = {
+                        if (playbackTarget != null && TdlibVideoUri.isTdlibUri(playbackTarget) && isDownloading) {
+                            cancelDownload()
+                        }
+                    },
+                    onOpenFullscreen = { posMs -> openFullscreenPlayer(posMs) },
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
             }
 
-            // ========== 文件大小 ==========
-            if (videoFileSize > 0) {
+            // ========== 时长与文件大小 ==========
+            if (metaLine.isNotEmpty()) {
                 item(key = "file_size") {
                     Text(
-                        text = fileSizeText,
+                        text = metaLine,
                         style = MaterialTheme.typography.bodySmall,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
@@ -507,33 +549,15 @@ fun VideoMessageRenderer(
                 }
             }
 
-            // ========== 在线播放按钮（实验性） ==========
+            // ========== 在线播放按钮 ==========
             if (onlinePlaybackEnabled &&
                 videoFileUrl.isBlank() &&
-                video?.local?.isDownloadingCompleted != true
+                video?.local?.isDownloadingCompleted != true &&
+                (!isHiddenContent || isRevealed)
             ) {
                 item(key = "online_play_button") {
                     FilledTonalButton(
-                        onClick = {
-                            video?.let {
-                                // A streaming request owns the TDLib file range. Stop a full
-                                // download first so the two DownloadFile requests do not cancel
-                                // each other unexpectedly.
-                                if (isDownloading) cancelDownload()
-                                val size = it.size.takeIf { value -> value > 0L }
-                                    ?: it.expectedSize
-                                navController.navigate(
-                                    Destinations.videoView(
-                                        TdlibVideoUri.build(
-                                            fileId = it.id,
-                                            size = size,
-                                            durationSeconds = content.video.duration,
-                                            mimeType = mimeType,
-                                        )
-                                    )
-                                )
-                            }
-                        },
+                        onClick = { openFullscreenPlayer() },
                         label = {
                             Text(
                                 text = stringResource(R.string.play_video_online),
@@ -666,12 +690,10 @@ fun VideoMessageRenderer(
                 }
             }
 
-            if (videoFileUrl.isNotBlank() && !isDownloading) {
+            if (videoFileUrl.isNotBlank() && !isDownloading && (!isHiddenContent || isRevealed)) {
                 item(key = "play_button") {
                     FilledTonalButton(
-                        onClick = {
-                            navController.navigate(Destinations.videoView(videoFileUrl))
-                        },
+                        onClick = { openFullscreenPlayer() },
                         label = {
                             Text(
                                 text = stringResource(R.string.play_video),

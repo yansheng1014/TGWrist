@@ -34,8 +34,10 @@ fun MessageRouting(
     lastReadOutboxMessageId: Long = 0L,
     transformation: SurfaceTransformation?,
     selected: Boolean = false,
+    isSelectionMode: Boolean = false,
     onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    onDirectPlayVideo: ((target: String, startPositionMs: Long) -> Unit)? = null
 ) {
     val msg = msgList.singleOrNull()
     val youString = stringResource(R.string.You)
@@ -354,8 +356,10 @@ fun MessageRouting(
                 lastReadOutboxMessageId = lastReadOutboxMessageId,
                 transformation = transformation,
                 selected = selected,
+                isSelectionMode = isSelectionMode,
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = onLongClick,
+                onDirectPlayVideo = onDirectPlayVideo
             )
         }
     }
