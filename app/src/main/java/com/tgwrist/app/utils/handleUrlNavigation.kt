@@ -82,19 +82,25 @@ fun handleUrlNavigation(url: String, context: Context, navController: NavControl
                     // ====================================================
                     // 5. 兜底逻辑
                     // ====================================================
-                    is TdApi.InternalLinkTypeUnknownDeepLink -> openInBrowser(context, url)
+                    is TdApi.InternalLinkTypeUnknownDeepLink -> openExternalFallback(context, url, linkNotSupported)
                     else -> {
                         println("Unhandled link type: ${linkTypeResult.javaClass.simpleName}")
-                        // 尝试作为普通网页打开
-                        openInBrowser(context, url)
+                        openExternalFallback(context, url, linkNotSupported)
                     }
                 }
             } else {
-                // 如果解析失败，直接尝试浏览器打开
-                openInBrowser(context, url)
+                openExternalFallback(context, url, linkNotSupported)
             }
         }
     }
+}
+
+private fun openExternalFallback(context: Context, url: String, linkNotSupported: String) {
+    if (url.trim().startsWith("tg://", ignoreCase = true)) {
+        Toast.makeText(context, linkNotSupported, Toast.LENGTH_SHORT).show()
+        return
+    }
+    openInBrowser(context, url)
 }
 
 // -------------------------------------------------------------
@@ -237,8 +243,8 @@ fun handleMessageLink(url: String, context: Context, navController: NavControlle
             if (result is TdApi.MessageLinkInfo && result.chatId != 0L) {
                 navController.navigate(Destinations.chat(result.chatId))
             } else {
-                // 无法解析消息链接，尝试在浏览器中打开
-                openInBrowser(context, url)
+                // 无法解析消息链接：tg:// 深链接绝不再回抛 ACTION_VIEW，避免自我拉起死循环
+                openExternalFallback(context, url, context.getString(R.string.link_not_supported))
             }
         }
     }
