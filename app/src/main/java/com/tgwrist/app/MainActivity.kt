@@ -1,14 +1,23 @@
 package com.tgwrist.app
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -18,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
@@ -48,6 +58,8 @@ import com.tgwrist.app.ui.CallScreen
 import com.tgwrist.app.ui.Destinations
 import com.tgwrist.app.ui.IMGViewScreen
 import com.tgwrist.app.ui.MediaPickerScreen
+import com.tgwrist.app.ui.PasscodeLockScreen
+import com.tgwrist.app.ui.PasscodeMode
 import com.tgwrist.app.ui.TestScreen
 import com.tgwrist.app.ui.TextViewScreen
 import com.tgwrist.app.ui.VideoPlayerScreen
@@ -57,6 +69,7 @@ import com.tgwrist.app.ui.main.SplashMainScreen
 import com.tgwrist.app.ui.message.info.MessageInfo
 import com.tgwrist.app.ui.settings.AddProxyScreen
 import com.tgwrist.app.ui.settings.NetworkSettingsScreen
+import com.tgwrist.app.ui.settings.PasscodeSettingsScreen
 import com.tgwrist.app.ui.settings.SplashSettingsScreen
 import com.tgwrist.app.ui.theme.TGWristTheme
 import com.tgwrist.app.utils.GlobalAppState
@@ -80,6 +93,15 @@ class MainActivity : ComponentActivity() {
     private var openCallPage by mutableStateOf(false)
     private var pendingDeepLinkUrl by mutableStateOf<String?>(null)
     private lateinit var wifiRequester: WifiNetworkRequester // 声明一个 wifiRequester 属性，但不初始化
+    private var backgroundedAtElapsedMs: Long = 0L
+    private var screenOffReceiverRegistered = false
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && Config.passcodeLockOnScreenOff) {
+                Config.lockAppIfEnabled()
+            }
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -102,6 +124,10 @@ class MainActivity : ComponentActivity() {
         if (::wifiRequester.isInitialized) {
             wifiRequester.release()
         }
+        if (screenOffReceiverRegistered) {
+            runCatching { unregisterReceiver(screenOffReceiver) }
+            screenOffReceiverRegistered = false
+        }
         super.onDestroy()
     }
 
@@ -118,12 +144,21 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Config.isMainActivityOnFront = true
+        if (backgroundedAtElapsedMs > 0L) {
+            val elapsedMs = SystemClock.elapsedRealtime() - backgroundedAtElapsedMs
+            val timeoutMs = Config.passcodeAutoLockMinutes * 60_000L
+            if (elapsedMs >= timeoutMs) {
+                Config.lockAppIfEnabled()
+            }
+            backgroundedAtElapsedMs = 0L
+        }
         TgClient.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(true)))
     }
 
     override fun onStop() {
         super.onStop()
         Config.isMainActivityOnFront = false
+        backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
         TgClient.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(false)))
     }
 
@@ -140,6 +175,18 @@ class MainActivity : ComponentActivity() {
 
         Config.isMainActivityAlive = true
         Config.isMainActivityOnFront = true
+
+        // 监听息屏广播，实现息屏立即自动上锁
+        if (!screenOffReceiverRegistered) {
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenOffReceiver, filter, RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(screenOffReceiver, filter)
+            }
+            screenOffReceiverRegistered = true
+        }
 
         // 将 WorkManager 初始化与 WiFi 请求移至 IO 线程，避免冷启动主线程 SQLite/系统服务阻塞
         val appContext = applicationContext
@@ -183,6 +230,7 @@ class MainActivity : ComponentActivity() {
             val lifecycleOwner = LocalLifecycleOwner.current
             val context = LocalContext.current
             val isCalling by TgCallManager.callState.collectAsState()
+            val isAppLocked by Config.isAppLockedFlow.collectAsState()
 
             // 初始化“数据共享区域”
             val appState = remember { GlobalAppState() }
@@ -320,11 +368,12 @@ class MainActivity : ComponentActivity() {
                     // Wear 的 curved layout 使用 lookahead 测量；SharedTransitionLayout
                     // 在页面切换时会让 CurvedLayout 的节点短暂失配，触发
                     // “LayoutNode not found in RectList”。导航宿主不需要该实验性包装。
-                    SwipeDismissableNavHost(
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        SwipeDismissableNavHost(
                             navController = navController,
                             state = swipeState,
                             startDestination = if (userInfo == null) Destinations.LOGIN else Destinations.HOME,
-                            userSwipeEnabled = true
+                            userSwipeEnabled = !isAppLocked
                         ) {
 
                             // 登录页面
@@ -350,6 +399,11 @@ class MainActivity : ComponentActivity() {
                             // 添加代理
                             composable(Destinations.ADD_PROXY) {
                                 AddProxyScreen()
+                            }
+
+                            // 密码锁设置
+                            composable(Destinations.PASSCODE_SETTINGS) {
+                                PasscodeSettingsScreen()
                             }
 
                             // 设置页面
@@ -461,6 +515,19 @@ class MainActivity : ComponentActivity() {
                             composable(Destinations.TEST) {
                                 TestScreen()
                             }
+                        }
+
+                        // 原生 4 位数字密码锁全屏遮罩（通话进行中让出界面，通话结束后自动恢复锁定）
+                        AnimatedVisibility(
+                            visible = isAppLocked && isCalling == CALL_STATE_NONE,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                        ) {
+                            PasscodeLockScreen(
+                                mode = PasscodeMode.UNLOCK,
+                                onSuccess = { Config.unlockApp() },
+                            )
+                        }
                     }
                 }
             }

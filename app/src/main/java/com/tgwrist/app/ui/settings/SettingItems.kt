@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pending
@@ -108,6 +109,12 @@ fun buildSettingItems(
                 checkAndRequestFullScreenIntentPermission(context)
             }
         ),*/
+        // 密码锁
+        SettingItem.ClickAndOpenPage(
+            titleRes = R.string.passcode_lock,
+            pageRoute = Destinations.PASSCODE_SETTINGS,
+            icon = { Icon(Icons.Rounded.Lock, contentDescription = null) }
+        ),
         // 存储管理
         SettingItem.ClickAndOpenPage(
             titleRes = R.string.Storage_management,

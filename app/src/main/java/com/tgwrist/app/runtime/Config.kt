@@ -15,6 +15,8 @@ import com.tgwrist.app.data.ReplyMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.drinkless.tdlib.TdApi
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
 
@@ -74,6 +76,112 @@ object Config {
             prefs.edit { putInt("BackgroundTheme", value) }
             _backgroundTheme.value = value
         }
+
+    // ========== 原生 4 位数字密码锁配置 ==========
+    private const val KEY_PASSCODE_ENABLED = "passcodeLockEnabled"
+    private const val KEY_PASSCODE_AUTO_LOCK_MINUTES = "passcodeAutoLockMinutes"
+    private const val KEY_PASSCODE_LOCK_ON_SCREEN_OFF = "passcodeLockOnScreenOff"
+    private const val KEY_PASSCODE_HASH = "passcodeHash"
+    private const val KEY_PASSCODE_SALT = "passcodeSalt"
+
+    private val _isPasscodeLockEnabled = MutableStateFlow(false)
+    val isPasscodeLockEnabledFlow = _isPasscodeLockEnabled.asStateFlow()
+
+    var isPasscodeLockEnabled: Boolean
+        get() = _isPasscodeLockEnabled.value
+        set(value) {
+            val effective = value && hasPasscode()
+            prefs.edit { putBoolean(KEY_PASSCODE_ENABLED, effective) }
+            _isPasscodeLockEnabled.value = effective
+            if (!effective) {
+                _isAppLocked.value = false
+            }
+        }
+
+    // 后台自动上锁时间（分钟）：支持 1 / 3 / 10
+    private val _passcodeAutoLockMinutes = MutableStateFlow(1)
+    val passcodeAutoLockMinutesFlow = _passcodeAutoLockMinutes.asStateFlow()
+
+    var passcodeAutoLockMinutes: Int
+        get() = _passcodeAutoLockMinutes.value
+        set(value) {
+            val normalized = when (value) {
+                1, 3, 10 -> value
+                else -> 1
+            }
+            prefs.edit { putInt(KEY_PASSCODE_AUTO_LOCK_MINUTES, normalized) }
+            _passcodeAutoLockMinutes.value = normalized
+        }
+
+    // 息屏时自动上锁（默认开启）
+    private val _passcodeLockOnScreenOff = MutableStateFlow(true)
+    val passcodeLockOnScreenOffFlow = _passcodeLockOnScreenOff.asStateFlow()
+
+    var passcodeLockOnScreenOff: Boolean
+        get() = _passcodeLockOnScreenOff.value
+        set(value) {
+            prefs.edit { putBoolean(KEY_PASSCODE_LOCK_ON_SCREEN_OFF, value) }
+            _passcodeLockOnScreenOff.value = value
+        }
+
+    // 当前应用是否处于锁定状态（全局 StateFlow，由 MainActivity 顶层遮罩监听）
+    private val _isAppLocked = MutableStateFlow(false)
+    val isAppLockedFlow = _isAppLocked.asStateFlow()
+
+    fun lockAppIfEnabled() {
+        if (isPasscodeLockEnabled && hasPasscode()) {
+            _isAppLocked.value = true
+        }
+    }
+
+    fun unlockApp() {
+        _isAppLocked.value = false
+    }
+
+    fun hasPasscode(): Boolean {
+        if (!::prefs.isInitialized) return false
+        return !prefs.getString(KEY_PASSCODE_HASH, null).isNullOrBlank() &&
+            !prefs.getString(KEY_PASSCODE_SALT, null).isNullOrBlank()
+    }
+
+    fun setPasscode(pin: String) {
+        val saltBytes = ByteArray(16)
+        SecureRandom().nextBytes(saltBytes)
+        val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
+        val hashHex = hashPasscode(pin, saltHex)
+        prefs.edit {
+            putString(KEY_PASSCODE_SALT, saltHex)
+            putString(KEY_PASSCODE_HASH, hashHex)
+            putBoolean(KEY_PASSCODE_ENABLED, true)
+        }
+        _isPasscodeLockEnabled.value = true
+    }
+
+    fun verifyPasscode(pin: String): Boolean {
+        if (!::prefs.isInitialized) return false
+        val saltHex = prefs.getString(KEY_PASSCODE_SALT, null) ?: return false
+        val savedHash = prefs.getString(KEY_PASSCODE_HASH, null) ?: return false
+        return MessageDigest.isEqual(
+            hashPasscode(pin, saltHex).toByteArray(Charsets.UTF_8),
+            savedHash.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    fun disableAndClearPasscode() {
+        prefs.edit {
+            putBoolean(KEY_PASSCODE_ENABLED, false)
+            remove(KEY_PASSCODE_HASH)
+            remove(KEY_PASSCODE_SALT)
+        }
+        _isPasscodeLockEnabled.value = false
+        _isAppLocked.value = false
+    }
+
+    private fun hashPasscode(pin: String, saltHex: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val bytes = digest.digest("$saltHex:$pin".toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
 
     // 回复消息信息记录
     private val _replyMessage = MutableStateFlow<ReplyMessage?>(null)
@@ -151,6 +259,13 @@ object Config {
         _isOnlineVideoPlaybackEnabled.value =
             prefs.getBoolean("isOnlineVideoPlaybackEnabled", true)
         _backgroundTheme.value = prefs.getInt("BackgroundTheme", 0)
+        val storedAutoLock = prefs.getInt(KEY_PASSCODE_AUTO_LOCK_MINUTES, 1)
+        _passcodeAutoLockMinutes.value = if (storedAutoLock in listOf(1, 3, 10)) storedAutoLock else 1
+        _passcodeLockOnScreenOff.value = prefs.getBoolean(KEY_PASSCODE_LOCK_ON_SCREEN_OFF, true)
+        val storedPasscodeEnabled = prefs.getBoolean(KEY_PASSCODE_ENABLED, false) && hasPasscode()
+        _isPasscodeLockEnabled.value = storedPasscodeEnabled
+        // 冷启动时若已启用密码锁，默认处于锁定态，防止杀后台绕过
+        _isAppLocked.value = storedPasscodeEnabled
         loadProxies()
 
         // 订阅连接状态更新

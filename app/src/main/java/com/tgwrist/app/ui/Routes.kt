@@ -23,6 +23,7 @@ object Destinations {
     const val MEDIA_PICKER = "mediaPicker"
     const val NETWORK = "network"
     const val ADD_PROXY = "addProxy"
+    const val PASSCODE_SETTINGS = "passcodeSettings"
     const val TEST = "test"
     // 方便跳转的辅助函数
     fun chat(id: Long) = "chat/$id"
