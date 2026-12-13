@@ -15,10 +15,12 @@ import kotlin.math.min
 @UnstableApi
 class TdlibFileDataSource : BaseDataSource(true) {
     private companion object {
-        // Use a smaller initial prefetch for fast header/moov probing on Wear OS,
-        // then ramp up once sequential playback is established.
-        const val INITIAL_PREFETCH_BYTES = 256L * 1024L
-        const val SEQUENTIAL_PREFETCH_BYTES = 512L * 1024L
+        // Keep synchronous blocking chunks small for fast start and quick recovery on
+        // Bluetooth proxy links, while asynchronously prefetching ahead in the background.
+        const val INITIAL_SYNC_BYTES = 128L * 1024L
+        const val SEQUENTIAL_SYNC_BYTES = 256L * 1024L
+        const val ASYNC_LOOKAHEAD_BYTES = 768L * 1024L
+        const val LOOKAHEAD_TRIGGER_BYTES = 384L * 1024L
         const val LENGTH_UNSET = -1L
     }
 
@@ -33,6 +35,7 @@ class TdlibFileDataSource : BaseDataSource(true) {
     private var bytesRemaining: Long = LENGTH_UNSET
     private var availableUntil = 0L
     private var sequentialFetches = 0
+    private var lastPrefetchEnd = 0L
     private var filePath = ""
     private var randomAccessFile: RandomAccessFile? = null
 
@@ -48,6 +51,7 @@ class TdlibFileDataSource : BaseDataSource(true) {
         position = dataSpec.position.coerceAtLeast(0L)
         availableUntil = 0L
         sequentialFetches = 0
+        lastPrefetchEnd = position
         transferInitializing(dataSpec)
 
         TdlibFileStreamingManager.withFileLock(fileId) {
@@ -120,6 +124,7 @@ class TdlibFileDataSource : BaseDataSource(true) {
             if (bytesRemaining != LENGTH_UNSET) {
                 bytesRemaining = (bytesRemaining - read).coerceAtLeast(0L)
             }
+            scheduleLookaheadIfNeeded()
             bytesTransferred(read)
             result = read
         }
@@ -139,10 +144,30 @@ class TdlibFileDataSource : BaseDataSource(true) {
         availableUntil = 0L
         isCompleted = false
         sequentialFetches = 0
+        lastPrefetchEnd = 0L
+    }
+
+    private fun scheduleLookaheadIfNeeded() {
+        if (closed || isCompleted) return
+        val remainingBuffered = (availableUntil - position).coerceAtLeast(0L)
+        if (remainingBuffered >= LOOKAHEAD_TRIGGER_BYTES) return
+        val prefetchStart = maxOf(availableUntil, lastPrefetchEnd)
+        if (totalSize > 0L && prefetchStart >= totalSize) return
+        val limit = if (totalSize > 0L) {
+            min(ASYNC_LOOKAHEAD_BYTES, (totalSize - prefetchStart).coerceAtLeast(0L))
+        } else {
+            ASYNC_LOOKAHEAD_BYTES
+        }
+        if (limit <= 0L) return
+        lastPrefetchEnd = prefetchStart + limit
+        TdlibFileStreamingManager.prefetchRangeAsync(fileId, prefetchStart, limit)
     }
 
     private fun ensureAvailable(minimumBytes: Long) {
-        if (position < availableUntil && availableUntil - position >= minimumBytes) return
+        if (position < availableUntil && availableUntil - position >= minimumBytes) {
+            scheduleLookaheadIfNeeded()
+            return
+        }
         if (closed) return
 
         refreshFileState()
@@ -161,9 +186,9 @@ class TdlibFileDataSource : BaseDataSource(true) {
         var ready = TdlibFileStreamingManager.getDownloadedPrefixSize(fileId, position)
         if (ready < minimumBytes) {
             val prefetchWindow = if (sequentialFetches > 0) {
-                SEQUENTIAL_PREFETCH_BYTES
+                SEQUENTIAL_SYNC_BYTES
             } else {
-                INITIAL_PREFETCH_BYTES
+                INITIAL_SYNC_BYTES
             }
             val desired = prefetchWindow.coerceAtLeast(minimumBytes)
             val requestedLimit = if (totalSize > 0L) {
@@ -197,6 +222,10 @@ class TdlibFileDataSource : BaseDataSource(true) {
         }
 
         availableUntil = position + ready
+        if (lastPrefetchEnd < availableUntil) {
+            lastPrefetchEnd = availableUntil
+        }
+        scheduleLookaheadIfNeeded()
         if (totalSize <= 0L && ready == 0L && currentFileSize() > 0L) {
             totalSize = currentFileSize()
         }

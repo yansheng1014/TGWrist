@@ -1,7 +1,10 @@
 package com.tgwrist.app.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
@@ -260,6 +263,19 @@ private fun ensureContrast(backgroundColor: Color, contentColor: Color): Color {
     }
 }
 
+/**
+ * 检测当前手表是否运行在低带宽/高延迟网络（如手机蓝牙网桥或蜂窝网络），
+ * 用于动态放大流式播放缓冲水线，避免蓝牙连接下播几秒就断流卡停。
+ */
+internal fun isLowBandwidthWatchNetwork(context: Context): Boolean {
+    return runCatching {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching true
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching true
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) ||
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }.getOrDefault(true)
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
@@ -287,6 +303,7 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
     }
     var preferSoftwareDecoder by remember(path) { mutableStateOf(false) }
     var fallbackResumePositionMs by remember(path) { mutableLongStateOf(0L) }
+    var streamRetryCount by remember(path) { mutableIntStateOf(0) }
 
     val exoPlayer = remember(path, preferSoftwareDecoder) {
         // 创建支持硬解 + 自动软解回退的 ExoPlayer
@@ -298,14 +315,16 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
                 .build()
         }
 
-        // 配置加载控制，确保音视频同步缓冲
-        // 降低缓冲要求，避免过度缓冲导致卡顿
+        // 按网络类型自适应缓冲水线：
+        // 蓝牙网桥/低速网给足 8s-24s 缓冲垫，防止播几秒就触发重缓冲卡停；
+        // Wi-Fi 保持 4s-15s 快速起播且内存占用克制。
+        val isSlowNet = tdlibRequest != null && isLowBandwidthWatchNetwork(context)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 2000,           // 最小缓冲 2 秒（降低以减少延迟）
-                /* maxBufferMs = */ 8000,           // 最大缓冲 8 秒
-                /* bufferForPlaybackMs = */ 1000,   // 开始播放需要 1 秒缓冲（快速启动）
-                /* bufferForPlaybackAfterRebufferMs = */ 1500  // 重新缓冲需要 1.5 秒
+                /* minBufferMs = */ if (isSlowNet) 8_000 else 4_000,
+                /* maxBufferMs = */ if (isSlowNet) 24_000 else 15_000,
+                /* bufferForPlaybackMs = */ if (isSlowNet) 2_000 else 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ if (isSlowNet) 3_500 else 2_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)  // 优先保证时间连续性
             .build()
@@ -314,6 +333,7 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
             .setRenderersFactory(CustomRenderersFactory(context, preferSoftwareVideo = preferSoftwareDecoder))
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            .setWakeMode(C.WAKE_MODE_NONE)
             .build().apply {
                 if (tdlibRequest == null) {
                     setMediaItem(MediaItem.fromUri(mediaUri))
@@ -473,6 +493,18 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
                 if (isDecoderIssue && !preferSoftwareDecoder) {
                     fallbackResumePositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                     preferSoftwareDecoder = true
+                    return
+                }
+                // 蓝牙网桥下偶发 IO 抖动/超时：自动原地重连最多 2 次，避免直接停播报错
+                val isTransientIo =
+                    tdlibRequest != null &&
+                    error.errorCode in androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED..androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+                if (isTransientIo && streamRetryCount < 2) {
+                    streamRetryCount++
+                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    exoPlayer.seekTo(resumePos)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
                 }
             }
         }
@@ -486,12 +518,12 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
         }
     }
 
-    LaunchedEffect(exoPlayer) {
+    // 仅在控制栏可见或处于缓冲中时轮询进度/网速；
+    // 隐藏控制栏正常看视频时 0 重组，显著降低手表 CPU 负载与发热
+    val isActivelyBuffering = playback.playbackState == Player.STATE_BUFFERING
+    LaunchedEffect(exoPlayer, controlsVisible, isActivelyBuffering) {
+        if (!controlsVisible && !isActivelyBuffering) return@LaunchedEffect
         while (true) {
-            // 降低更新频率，避免频繁更新状态干扰视频渲染
-            // 从 250ms 提高到 500ms
-            delay(500L.milliseconds)
-
             playback = exoPlayer.videoPlaybackState()
             val now = System.currentTimeMillis()
             val elapsed = now - lastSpeedSampleMs
@@ -501,14 +533,13 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
                 lastBufferedMs = playback.bufferedMs
                 lastSpeedSampleMs = now
             }
+            delay(500L.milliseconds)
         }
     }
 
-    // 智能取色：只在控制栏刚显示时提取一次颜色
-    // 避免频繁取色影响视频播放性能
-    LaunchedEffect(controlsVisible) {
-        // 只有在控制栏显示时才取色
-        if (controlsVisible && playback.playbackState == Player.STATE_READY) {
+    // 智能取色：每个视频仅提取一次调色板，避免每次展开控制栏都触发 GPU textureView.bitmap 同步回读导致发热掉帧
+    LaunchedEffect(controlsVisible, videoPalette) {
+        if (videoPalette == null && controlsVisible && playback.playbackState == Player.STATE_READY) {
             // 延迟一小段时间，确保视频帧已经渲染
             delay(300L.milliseconds)
 

@@ -35,6 +35,17 @@ internal object TdlibFileStreamingManager {
         }
 
     /**
+     * Non-blocking lookahead prefetch so TDLib keeps filling the next chunk over
+     * high-latency Bluetooth proxy links while ExoPlayer is consuming the current chunk.
+     */
+    fun prefetchRangeAsync(fileId: Int, offset: Long, limit: Long) {
+        if (fileId <= 0 || offset < 0L || limit <= 0L) return
+        runCatching {
+            TgClient.send(TdApi.DownloadFile(fileId, 24, offset, limit, false))
+        }
+    }
+
+    /**
      * Best-effort cancellation of an active streaming download so leaving the player
      * or seeking does not keep consuming watch bandwidth in the background.
      */

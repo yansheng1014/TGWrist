@@ -227,11 +227,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // tdlib 心跳
+            // tdlib 心跳（45s 间隔，远小于服务端 5 分钟在线超时，避免蓝牙射频每 10s 频繁唤醒导致手表发热耗电）
             LaunchedEffect(lifecycleOwner) {
                 lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     while (isActive) {
-                        delay(10000.milliseconds)
+                        delay(45_000.milliseconds)
                         TgClient.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(true)))
                     }
                 }

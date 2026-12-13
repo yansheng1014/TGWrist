@@ -380,12 +380,13 @@ private fun InlineVideoPlayerLayer(
                 .setExceedRendererCapabilitiesIfNecessary(true)
                 .build()
         }
+        val isSlowNet = tdlibRequest != null && isLowBandwidthWatchNetwork(context)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 1500,
-                /* maxBufferMs = */ 6000,
-                /* bufferForPlaybackMs = */ 600,
-                /* bufferForPlaybackAfterRebufferMs = */ 1200,
+                /* minBufferMs = */ if (isSlowNet) 6_000 else 3_000,
+                /* maxBufferMs = */ if (isSlowNet) 18_000 else 10_000,
+                /* bufferForPlaybackMs = */ if (isSlowNet) 1_500 else 800,
+                /* bufferForPlaybackAfterRebufferMs = */ if (isSlowNet) 3_000 else 1_500,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -394,6 +395,7 @@ private fun InlineVideoPlayerLayer(
             .setRenderersFactory(CustomRenderersFactory(context, preferSoftwareVideo = preferSoftwareDecoder))
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
+            .setWakeMode(C.WAKE_MODE_NONE)
             .build()
             .apply {
                 val uri = TdlibVideoUri.toMediaUri(playbackTarget)
@@ -513,14 +515,15 @@ private fun InlineVideoPlayerLayer(
         }
     }
 
-    // Poll progress smoothly at 300ms while actively playing
-    LaunchedEffect(exoPlayer, isPlaying, isEnded, hasError) {
+    // Poll progress at 400ms only when progress bar/controls are actively shown to minimize CPU & heat
+    LaunchedEffect(exoPlayer, isPlaying, isEnded, hasError, controlsVisible, isBuffering) {
+        if (!controlsVisible && !isBuffering) return@LaunchedEffect
         while (isPlaying && !isEnded && !hasError) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: fallbackDurationMs
             if (dur > 0L) durationMs = dur
-            delay(300L.milliseconds)
+            delay(400L.milliseconds)
         }
     }
 
