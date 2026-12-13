@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -116,10 +117,11 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         Config.isMainActivityAlive = false
         Config.isMainActivityOnFront = false
-        // 通话进行中不要把 TDLib 关掉：信令通道一旦断开，VoIP 会话会立刻挂掉
+        // 仅标记离线，不在 Activity 销毁/划后台时强行调用 TgClient.close()：
+        // 1) 避免划后台瞬间 TDLib 同步刷盘与三星 Watch 后台冻结/查杀撞车导致进程卡死在内核 D 状态；
+        // 2) 避免进程复用热启动时新旧两个 TDLib C++ 实例并发争抢同一个 SQLite 数据库文件锁。
         if (TgCallManager.callState.value == CALL_STATE_NONE) {
             TgClient.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(false)))
-            TgClient.close()
         }
         if (::wifiRequester.isInitialized) {
             wifiRequester.release()
@@ -196,10 +198,13 @@ class MainActivity : ComponentActivity() {
                 WorkManager.getInstance(appContext).cancelUniqueWork("notification_processing")
             }
             runCatching {
-                wifiRequester.requestWifi(
-                    onAvailable = { _ -> },
-                    onUnavailable = { }
-                )
+                val wifiManager = appContext.getSystemService(WifiManager::class.java)
+                if (wifiManager?.isWifiEnabled == true) {
+                    wifiRequester.requestWifi(
+                        onAvailable = { _ -> },
+                        onUnavailable = { }
+                    )
+                }
             }
         }
 
