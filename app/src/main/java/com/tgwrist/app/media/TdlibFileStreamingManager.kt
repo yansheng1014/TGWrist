@@ -8,12 +8,37 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.Condition
+import java.util.concurrent.locks.ReentrantLock
 
 /** Serializes range requests and delivers low-latency UpdateFile wakeups for TDLib streaming. */
 internal object TdlibFileStreamingManager {
     private const val REQUEST_TIMEOUT_MS = 25_000L
+    private class FileWaitSignal {
+        val lock = ReentrantLock()
+        val condition: Condition = lock.newCondition()
+
+        fun signalAll() {
+            lock.lock()
+            try {
+                condition.signalAll()
+            } finally {
+                lock.unlock()
+            }
+        }
+
+        fun awaitMillis(timeoutMs: Long) {
+            lock.lock()
+            try {
+                condition.await(timeoutMs, TimeUnit.MILLISECONDS)
+            } finally {
+                lock.unlock()
+            }
+        }
+    }
+
     private val fileLocks = ConcurrentHashMap<Int, Any>()
-    private val fileWaitMonitors = ConcurrentHashMap<Int, Any>()
+    private val fileWaitSignals = ConcurrentHashMap<Int, FileWaitSignal>()
     private val updateSubscribed = AtomicBoolean(false)
 
     private fun ensureUpdateListener() {
@@ -22,12 +47,7 @@ internal object TdlibFileStreamingManager {
                 type = TdApi.UpdateFile::class.java,
                 warnIfNoLifecycle = false
             ) { update ->
-                val monitor = fileWaitMonitors[update.file.id]
-                if (monitor != null) {
-                    synchronized(monitor) {
-                        monitor.notifyAll()
-                    }
-                }
+                fileWaitSignals[update.file.id]?.signalAll()
             }
         }
     }
@@ -65,25 +85,19 @@ internal object TdlibFileStreamingManager {
     fun awaitFileUpdate(fileId: Int, timeoutMs: Long) {
         if (timeoutMs <= 0L) return
         ensureUpdateListener()
-        val monitor = fileWaitMonitors.getOrPut(fileId) { Any() }
-        synchronized(monitor) {
-            try {
-                monitor.wait(timeoutMs)
-            } catch (interrupted: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw InterruptedIOException("Interrupted while waiting for TDLib file $fileId").apply {
-                    initCause(interrupted)
-                }
+        val signal = fileWaitSignals.getOrPut(fileId) { FileWaitSignal() }
+        try {
+            signal.awaitMillis(timeoutMs)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Interrupted while waiting for TDLib file $fileId").apply {
+                initCause(interrupted)
             }
         }
     }
 
     fun wakeWaiters(fileId: Int) {
-        fileWaitMonitors[fileId]?.let { monitor ->
-            synchronized(monitor) {
-                monitor.notifyAll()
-            }
-        }
+        fileWaitSignals[fileId]?.signalAll()
     }
 
     /**
