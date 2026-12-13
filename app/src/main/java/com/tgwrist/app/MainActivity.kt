@@ -5,13 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
-import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.Display
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -98,14 +96,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var wifiRequester: WifiNetworkRequester // 声明一个 wifiRequester 属性，但不初始化
     private var backgroundedAtElapsedMs: Long = 0L
     private var screenOffAtElapsedMs: Long = 0L
+    private var pendingImmediateLockOnWake: Boolean = false
     private var screenOffReceiverRegistered = false
-
-    private fun isDisplayTrulyOff(): Boolean {
-        val dm = getSystemService(DisplayManager::class.java) ?: return true
-        val state = dm.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: return true
-        // Wear OS / Watch 7 在主页无操作进入 AOD/环境变暗时为 STATE_DOZE / STATE_DOZE_SUSPEND，并非真正黑屏熄屏
-        return state == Display.STATE_OFF
-    }
 
     private fun checkTimeoutAndLock(sinceElapsedMs: Long) {
         if (sinceElapsedMs <= 0L) return
@@ -116,25 +108,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun evaluatePendingLockOnReturn() {
+        if (pendingImmediateLockOnWake) {
+            pendingImmediateLockOnWake = false
+            screenOffAtElapsedMs = 0L
+            backgroundedAtElapsedMs = 0L
+            Config.lockAppIfEnabled()
+            return
+        }
+        if (backgroundedAtElapsedMs > 0L) {
+            checkTimeoutAndLock(backgroundedAtElapsedMs)
+            backgroundedAtElapsedMs = 0L
+        }
+        if (screenOffAtElapsedMs > 0L) {
+            checkTimeoutAndLock(screenOffAtElapsedMs)
+            screenOffAtElapsedMs = 0L
+        }
+    }
+
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    val trulyOff = isDisplayTrulyOff()
-                    if (trulyOff && Config.passcodeLockOnScreenOff) {
-                        // 真正黑屏熄屏且开启了“息屏自动上锁”才立即上锁
-                        Config.lockAppIfEnabled()
-                        screenOffAtElapsedMs = 0L
-                    } else if (screenOffAtElapsedMs == 0L) {
-                        // 主页无操作仅变暗进 AOD，或关闭了“息屏立即上锁”时：不立即弹锁，改按 1/3/10 分钟计时
-                        screenOffAtElapsedMs = SystemClock.elapsedRealtime()
+                    // 息屏瞬间绝不修改 UI 弹出密码界面（避免打断/阻挡系统正常黑屏息屏）！
+                    // 仅静默记录息屏时间戳或待亮屏上锁标记，等下次亮屏/回前台再判定。
+                    if (Config.isPasscodeLockEnabled && Config.hasPasscode()) {
+                        if (Config.passcodeLockOnScreenOff) {
+                            pendingImmediateLockOnWake = true
+                        } else if (screenOffAtElapsedMs == 0L) {
+                            screenOffAtElapsedMs = SystemClock.elapsedRealtime()
+                        }
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    if (screenOffAtElapsedMs > 0L) {
-                        checkTimeoutAndLock(screenOffAtElapsedMs)
-                        screenOffAtElapsedMs = 0L
-                    }
+                    evaluatePendingLockOnReturn()
                 }
             }
         }
@@ -182,14 +189,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Config.isMainActivityOnFront = true
-        if (backgroundedAtElapsedMs > 0L) {
-            checkTimeoutAndLock(backgroundedAtElapsedMs)
-            backgroundedAtElapsedMs = 0L
-        }
-        if (screenOffAtElapsedMs > 0L) {
-            checkTimeoutAndLock(screenOffAtElapsedMs)
-            screenOffAtElapsedMs = 0L
-        }
+        evaluatePendingLockOnReturn()
         TgClient.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(true)))
     }
 

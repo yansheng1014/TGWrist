@@ -113,8 +113,8 @@ object Config {
             _passcodeAutoLockMinutes.value = normalized
         }
 
-    // 息屏时自动上锁（默认开启）
-    private val _passcodeLockOnScreenOff = MutableStateFlow(true)
+    // 息屏后下次亮屏是否立即上锁（默认关闭，默认统一按 1/3/10 分钟计时）
+    private val _passcodeLockOnScreenOff = MutableStateFlow(false)
     val passcodeLockOnScreenOffFlow = _passcodeLockOnScreenOff.asStateFlow()
 
     var passcodeLockOnScreenOff: Boolean
@@ -261,7 +261,7 @@ object Config {
         _backgroundTheme.value = prefs.getInt("BackgroundTheme", 0)
         val storedAutoLock = prefs.getInt(KEY_PASSCODE_AUTO_LOCK_MINUTES, 1)
         _passcodeAutoLockMinutes.value = if (storedAutoLock in listOf(1, 3, 10)) storedAutoLock else 1
-        _passcodeLockOnScreenOff.value = prefs.getBoolean(KEY_PASSCODE_LOCK_ON_SCREEN_OFF, true)
+        _passcodeLockOnScreenOff.value = prefs.getBoolean(KEY_PASSCODE_LOCK_ON_SCREEN_OFF, false)
         val storedPasscodeEnabled = prefs.getBoolean(KEY_PASSCODE_ENABLED, false) && hasPasscode()
         _isPasscodeLockEnabled.value = storedPasscodeEnabled
         // 冷启动时若已启用密码锁，默认处于锁定态，防止杀后台绕过
