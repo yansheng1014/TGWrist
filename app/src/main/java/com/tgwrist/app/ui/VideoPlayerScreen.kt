@@ -61,11 +61,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -389,6 +391,7 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
     var videoOffsetX by remember(exoPlayer) { mutableFloatStateOf(0f) }
     var videoOffsetY by remember(exoPlayer) { mutableFloatStateOf(0f) }
     var playbackSpeed by remember(exoPlayer) { mutableFloatStateOf(1f) }
+    var longPressBoostSpeed by remember(exoPlayer) { mutableStateOf<Float?>(null) }
     var speedMenuVisible by remember(exoPlayer) { mutableStateOf(false) }
     var zoomMenuVisible by remember(exoPlayer) { mutableStateOf(false) }
     var zoomIndicatorLabel by remember(exoPlayer) { mutableStateOf<String?>(null) }
@@ -454,6 +457,10 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (longPressBoostSpeed != null) {
+                    longPressBoostSpeed = null
+                    exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+                }
                 exoPlayer.pause()
             }
         }
@@ -687,53 +694,81 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
                 }
         )
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .requestFocusOnHierarchyActive()
-                .focusRequester(focusRequester)
-                .focusable()
-                .onRotaryScrollEvent { event ->
-                    val delta = event.verticalScrollPixels
-                    if (delta != 0f) {
-                        if (zoomMenuVisible || (!controlsVisible && videoScale > 1f)) {
-                            val step = if (delta > 0f) 0.25f else -0.25f
-                            applyScale(videoScale + step)
-                            if (zoomMenuVisible) showControls()
-                        } else {
-                            adjustVolume(if (delta > 0f) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER)
+                val haptic = LocalHapticFeedback.current
+                val currentPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+                val currentControlsVisible by rememberUpdatedState(controlsVisible)
+                val currentPlaybackState by rememberUpdatedState(playback.playbackState)
+                val currentPlayWhenReady by rememberUpdatedState(playback.playWhenReady)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .requestFocusOnHierarchyActive()
+                        .focusRequester(focusRequester)
+                        .focusable()
+                        .onRotaryScrollEvent { event ->
+                            val delta = event.verticalScrollPixels
+                            if (delta != 0f) {
+                                if (zoomMenuVisible || (!controlsVisible && videoScale > 1f)) {
+                                    val step = if (delta > 0f) 0.25f else -0.25f
+                                    applyScale(videoScale + step)
+                                    if (zoomMenuVisible) showControls()
+                                } else {
+                                    adjustVolume(if (delta > 0f) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER)
+                                }
+                                true
+                            } else {
+                                false
+                            }
                         }
-                        true
-                    } else {
-                        false
-                    }
-                }
-                // 只有控制栏隐藏时才允许缩放/拖动手势，避免与 Wear OS 右滑返回手势冲突
-                .transformable(
-                    state = transformState,
-                    enabled = !controlsVisible && playback.playbackState != Player.STATE_IDLE
+                        // 只有控制栏隐藏时才允许缩放/拖动手势，避免与 Wear OS 右滑返回手势冲突
+                        .transformable(
+                            state = transformState,
+                            enabled = !controlsVisible && playback.playbackState != Player.STATE_IDLE && longPressBoostSpeed == null
+                        )
+                        .background(if (showControls) Color.Black.copy(alpha = 0.55f) else Color.Transparent)
+                        .pointerInput(exoPlayer) {
+                            detectTapGestures(
+                                onPress = {
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        if (longPressBoostSpeed != null) {
+                                            longPressBoostSpeed = null
+                                            exoPlayer.playbackParameters = PlaybackParameters(currentPlaybackSpeed)
+                                        }
+                                    }
+                                },
+                                onLongPress = { offset ->
+                                    // 长按屏幕右侧：临时倍速播放（默认 2.0x，若当前已 >= 2.0x 则 3.0x），松手立即恢复原速
+                                    if (offset.x >= size.width * 0.5f &&
+                                        currentPlaybackState == Player.STATE_READY &&
+                                        currentPlayWhenReady
+                                    ) {
+                                        val targetSpeed = if (currentPlaybackSpeed >= 2.0f) 3.0f else 2.0f
+                                        longPressBoostSpeed = targetSpeed
+                                        exoPlayer.playbackParameters = PlaybackParameters(targetSpeed)
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (currentControlsVisible) hideControls()
+                                    }
+                                },
+                                onDoubleTap = {
+                                    // 三段式双击缩放：1.0x -> 2.0x -> 3.0x -> 1.0x（与图片查看一致，单指即可缩放）
+                                    val nextScale = when {
+                                        videoScale < 1.8f -> 2.0f
+                                        videoScale < 2.8f -> 3.0f
+                                        else -> 1.0f
+                                    }
+                                    applyScale(nextScale)
+                                    if (nextScale > 1f) hideControls() else showControls()
+                                },
+                                onTap = {
+                                    if (currentPlaybackState != Player.STATE_IDLE) {
+                                        if (currentControlsVisible) hideControls() else showControls()
+                                    }
+                                }
+                            )
+                        }
                 )
-                .background(if (showControls) Color.Black.copy(alpha = 0.55f) else Color.Transparent)
-                .pointerInput(playback.isPlaying) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            // 三段式双击缩放：1.0x -> 2.0x -> 3.0x -> 1.0x（与图片查看一致，单指即可缩放）
-                            val nextScale = when {
-                                videoScale < 1.8f -> 2.0f
-                                videoScale < 2.8f -> 3.0f
-                                else -> 1.0f
-                            }
-                            applyScale(nextScale)
-                            if (nextScale > 1f) hideControls() else showControls()
-                        },
-                        onTap = {
-                            if (playback.playbackState != Player.STATE_IDLE) {
-                                if (controlsVisible) hideControls() else showControls()
-                            }
-                        }
-                    )
-                }
-        )
 
         if (showControls) {
             val controlDiameter = minOf(maxWidth, maxHeight, 300.dp)
@@ -1053,7 +1088,8 @@ fun VideoPlayerScreen(path: String?, startPositionMs: Long = 0L) {
                 )
             }
         }
-        val topOverlayLabel = volumePercent?.let { stringResource(R.string.video_volume_percent, it) }
+        val topOverlayLabel = longPressBoostSpeed?.let { String.format(Locale.ROOT, "%.1fx >>", it) }
+            ?: volumePercent?.let { stringResource(R.string.video_volume_percent, it) }
             ?: zoomIndicatorLabel?.let { stringResource(R.string.video_zoom_level, it) }
         topOverlayLabel?.let { label ->
             Text(

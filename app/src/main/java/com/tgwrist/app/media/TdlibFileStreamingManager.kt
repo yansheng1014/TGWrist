@@ -7,11 +7,30 @@ import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Serializes range requests for each TDLib file. */
+/** Serializes range requests and delivers low-latency UpdateFile wakeups for TDLib streaming. */
 internal object TdlibFileStreamingManager {
-    private const val REQUEST_TIMEOUT_MS = 30_000L
+    private const val REQUEST_TIMEOUT_MS = 25_000L
     private val fileLocks = ConcurrentHashMap<Int, Any>()
+    private val fileWaitMonitors = ConcurrentHashMap<Int, Any>()
+    private val updateSubscribed = AtomicBoolean(false)
+
+    private fun ensureUpdateListener() {
+        if (updateSubscribed.compareAndSet(false, true)) {
+            TgClient.subscribe(
+                type = TdApi.UpdateFile::class.java,
+                warnIfNoLifecycle = false
+            ) { update ->
+                val monitor = fileWaitMonitors[update.file.id]
+                if (monitor != null) {
+                    synchronized(monitor) {
+                        monitor.notifyAll()
+                    }
+                }
+            }
+        }
+    }
 
     fun <T> withFileLock(fileId: Int, block: () -> T): T {
         val lock = fileLocks.getOrPut(fileId) { Any() }
@@ -26,31 +45,54 @@ internal object TdlibFileStreamingManager {
             (result as? TdApi.FileDownloadedPrefixSize)?.size
         }.coerceAtLeast(0L)
 
-    fun downloadRange(fileId: Int, offset: Long, limit: Long): TdApi.File =
-        await(
-            query = TdApi.DownloadFile(fileId, 32, offset, limit, true),
-            onInterrupt = { cancelDownloadAsync(fileId) }
-        ) { result ->
-            result as? TdApi.File
-        }
-
     /**
-     * Non-blocking lookahead prefetch so TDLib keeps filling the next chunk over
-     * high-latency Bluetooth proxy links while ExoPlayer is consuming the current chunk.
+     * Declares a single sliding streaming-cache window on TDLib without blocking the caller.
+     * TDLib keeps only one active (offset, limit) window per fileId, so callers must
+     * advance this window sparingly rather than issuing overlapping lookahead calls.
      */
-    fun prefetchRangeAsync(fileId: Int, offset: Long, limit: Long) {
+    fun startWindowAsync(fileId: Int, offset: Long, limit: Long) {
         if (fileId <= 0 || offset < 0L || limit <= 0L) return
+        ensureUpdateListener()
         runCatching {
-            TgClient.send(TdApi.DownloadFile(fileId, 24, offset, limit, false))
+            TgClient.send(TdApi.DownloadFile(fileId, 32, offset, limit, false))
         }
     }
 
     /**
-     * Best-effort cancellation of an active streaming download so leaving the player
-     * or seeking does not keep consuming watch bandwidth in the background.
+     * Waits briefly for a TDLib UpdateFile wakeup for [fileId] so the reader thread resumes
+     * immediately as soon as new bytes hit disk instead of sleeping or polling.
+     */
+    fun awaitFileUpdate(fileId: Int, timeoutMs: Long) {
+        if (timeoutMs <= 0L) return
+        ensureUpdateListener()
+        val monitor = fileWaitMonitors.getOrPut(fileId) { Any() }
+        synchronized(monitor) {
+            try {
+                monitor.wait(timeoutMs)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw InterruptedIOException("Interrupted while waiting for TDLib file $fileId").apply {
+                    initCause(interrupted)
+                }
+            }
+        }
+    }
+
+    fun wakeWaiters(fileId: Int) {
+        fileWaitMonitors[fileId]?.let { monitor ->
+            synchronized(monitor) {
+                monitor.notifyAll()
+            }
+        }
+    }
+
+    /**
+     * Best-effort cancellation of an active streaming cache window so leaving the player
+     * stops pulling further chunks in the background.
      */
     fun cancelDownloadAsync(fileId: Int) {
         if (fileId <= 0) return
+        wakeWaiters(fileId)
         runCatching {
             TgClient.send(TdApi.CancelDownloadFile(fileId, false))
         }

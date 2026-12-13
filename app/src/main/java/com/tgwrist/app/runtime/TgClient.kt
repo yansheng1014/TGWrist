@@ -120,6 +120,11 @@ object TgClient {
 
             Log.d(TAG, "Initializing TDLib client, generation=$currentGeneration")
 
+            // 限制 TDLib 原生层日志级别为 1 (Error/Fatal)，避免默认的 Verbosity 4 在手表上疯狂刷 logd 导致发热掉帧
+            runCatching {
+                Client.execute(TdApi.SetLogVerbosityLevel(1))
+            }
+
             client = Client.create(
                 { update ->
                     postEvent(

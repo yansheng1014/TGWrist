@@ -1,6 +1,7 @@
 package com.tgwrist.app.media
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
@@ -11,16 +12,27 @@ import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import kotlin.math.min
 
-/** Media3 DataSource that turns TDLib range downloads into a random-access stream. */
+/**
+ * Media3 DataSource that streams TDLib files using a single non-overlapping sliding
+ * cache window.
+ *
+ * TDLib maintains one active (offset, limit) window per fileId; issuing rapid
+ * overlapping lookahead requests cancels in-flight 512KB parts and triggers dropped-packet
+ * reconnects. Instead, we declare a 2MB streaming window aligned to the read cursor and only
+ * advance it once at least 1MB has been consumed (or on a seek outside the window), waking
+ * immediately on UpdateFile events as bytes arrive on disk.
+ */
 @UnstableApi
 class TdlibFileDataSource : BaseDataSource(true) {
     private companion object {
-        // Keep synchronous blocking chunks small for fast start and quick recovery on
-        // Bluetooth proxy links, while asynchronously prefetching ahead in the background.
-        const val INITIAL_SYNC_BYTES = 128L * 1024L
-        const val SEQUENTIAL_SYNC_BYTES = 256L * 1024L
-        const val ASYNC_LOOKAHEAD_BYTES = 768L * 1024L
-        const val LOOKAHEAD_TRIGGER_BYTES = 384L * 1024L
+        // 2MB sliding window = 4 TDLib 512KB parts in flight smoothly without cancelling each other.
+        const val STREAM_WINDOW_BYTES = 2L * 1024L * 1024L
+        // Advance the sliding window only after 1MB of the current window has been consumed.
+        const val WINDOW_ADVANCE_THRESHOLD_BYTES = 1024L * 1024L
+        // Wait slice per UpdateFile cycle; total stall timeout before surfacing an IOException.
+        const val WAIT_SLICE_MS = 350L
+        const val REISSUE_WINDOW_STALL_MS = 4_000L
+        const val MAX_WAIT_TOTAL_MS = 25_000L
         const val LENGTH_UNSET = -1L
     }
 
@@ -31,11 +43,12 @@ class TdlibFileDataSource : BaseDataSource(true) {
     private var fileId = 0
     private var totalSize = 0L
     private var isCompleted = false
+    private var isDownloadingActive = false
     private var position = 0L
     private var bytesRemaining: Long = LENGTH_UNSET
     private var availableUntil = 0L
-    private var sequentialFetches = 0
-    private var lastPrefetchEnd = 0L
+    private var windowStart = -1L
+    private var windowEnd = -1L
     private var filePath = ""
     private var randomAccessFile: RandomAccessFile? = null
 
@@ -48,10 +61,11 @@ class TdlibFileDataSource : BaseDataSource(true) {
         fileId = request.fileId
         totalSize = request.size
         isCompleted = false
+        isDownloadingActive = false
         position = dataSpec.position.coerceAtLeast(0L)
         availableUntil = 0L
-        sequentialFetches = 0
-        lastPrefetchEnd = position
+        windowStart = -1L
+        windowEnd = -1L
         transferInitializing(dataSpec)
 
         TdlibFileStreamingManager.withFileLock(fileId) {
@@ -73,6 +87,13 @@ class TdlibFileDataSource : BaseDataSource(true) {
         } else {
             dataSpec.length
         }
+
+        // Kick off the initial sliding cache window immediately on open so TDLib starts
+        // filling the buffer while ExoPlayer prepares the extractor.
+        if (!isCompleted && bytesRemaining != 0L) {
+            ensureSlidingWindow(position, force = false)
+        }
+
         opened = true
         transferStarted(dataSpec)
         return bytesRemaining
@@ -94,7 +115,7 @@ class TdlibFileDataSource : BaseDataSource(true) {
         TdlibFileStreamingManager.withFileLock(fileId) {
             if (closed) throw InterruptedIOException("TDLib data source closed")
 
-            ensureAvailable(requested.toLong())
+            ensureAtLeastOneByteAvailable()
             if (closed) throw InterruptedIOException("TDLib data source closed")
 
             val readable = min(requested.toLong(), (availableUntil - position).coerceAtLeast(0L)).toInt()
@@ -124,7 +145,9 @@ class TdlibFileDataSource : BaseDataSource(true) {
             if (bytesRemaining != LENGTH_UNSET) {
                 bytesRemaining = (bytesRemaining - read).coerceAtLeast(0L)
             }
-            scheduleLookaheadIfNeeded()
+            if (!isCompleted) {
+                ensureSlidingWindow(position, force = false)
+            }
             bytesTransferred(read)
             result = read
         }
@@ -134,7 +157,11 @@ class TdlibFileDataSource : BaseDataSource(true) {
     override fun getUri(): Uri? = dataUri
 
     override fun close() {
+        val currentFileId = fileId
         closed = true
+        if (currentFileId > 0) {
+            TdlibFileStreamingManager.wakeWaiters(currentFileId)
+        }
         runCatching { randomAccessFile?.close() }
         randomAccessFile = null
         if (opened) transferEnded()
@@ -143,66 +170,51 @@ class TdlibFileDataSource : BaseDataSource(true) {
         filePath = ""
         availableUntil = 0L
         isCompleted = false
-        sequentialFetches = 0
-        lastPrefetchEnd = 0L
+        isDownloadingActive = false
+        windowStart = -1L
+        windowEnd = -1L
     }
 
-    private fun scheduleLookaheadIfNeeded() {
+    private fun ensureSlidingWindow(cursor: Long, force: Boolean) {
         if (closed || isCompleted) return
-        val remainingBuffered = (availableUntil - position).coerceAtLeast(0L)
-        if (remainingBuffered >= LOOKAHEAD_TRIGGER_BYTES) return
-        val prefetchStart = maxOf(availableUntil, lastPrefetchEnd)
-        if (totalSize > 0L && prefetchStart >= totalSize) return
+        if (totalSize > 0L && cursor >= totalSize) return
+
+        val outsideWindow = windowStart < 0L || cursor < windowStart || cursor >= windowEnd
+        val consumedPastThreshold = windowStart >= 0L && (cursor - windowStart) >= WINDOW_ADVANCE_THRESHOLD_BYTES
+        val windowAlreadyCoversEnd = totalSize > 0L && windowEnd >= totalSize
+
+        if (!force && !outsideWindow && (!consumedPastThreshold || windowAlreadyCoversEnd)) {
+            return
+        }
+
         val limit = if (totalSize > 0L) {
-            min(ASYNC_LOOKAHEAD_BYTES, (totalSize - prefetchStart).coerceAtLeast(0L))
+            min(STREAM_WINDOW_BYTES, (totalSize - cursor).coerceAtLeast(0L))
         } else {
-            ASYNC_LOOKAHEAD_BYTES
+            STREAM_WINDOW_BYTES
         }
         if (limit <= 0L) return
-        lastPrefetchEnd = prefetchStart + limit
-        TdlibFileStreamingManager.prefetchRangeAsync(fileId, prefetchStart, limit)
+
+        windowStart = cursor
+        windowEnd = cursor + limit
+        TdlibFileStreamingManager.startWindowAsync(fileId, cursor, limit)
     }
 
-    private fun ensureAvailable(minimumBytes: Long) {
-        if (position < availableUntil && availableUntil - position >= minimumBytes) {
-            scheduleLookaheadIfNeeded()
+    private fun ensureAtLeastOneByteAvailable() {
+        if (position < availableUntil && randomAccessFile != null) {
+            ensureSlidingWindow(position, force = false)
             return
         }
         if (closed) return
 
-        refreshFileState()
-        if (isCompleted) {
-            val diskSize = currentFileSize()
-            if (diskSize > 0L) {
-                totalSize = diskSize
-                availableUntil = diskSize
-                if (bytesRemaining == LENGTH_UNSET || position + bytesRemaining > diskSize) {
-                    bytesRemaining = (diskSize - position).coerceAtLeast(0L)
-                }
-                return
-            }
-        }
+        val waitStartedAt = SystemClock.elapsedRealtime()
+        var lastWindowKickAt = waitStartedAt
 
-        var ready = TdlibFileStreamingManager.getDownloadedPrefixSize(fileId, position)
-        if (ready < minimumBytes) {
-            val prefetchWindow = if (sequentialFetches > 0) {
-                SEQUENTIAL_SYNC_BYTES
-            } else {
-                INITIAL_SYNC_BYTES
+        while (!closed) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedIOException("TDLib data source read interrupted")
             }
-            val desired = prefetchWindow.coerceAtLeast(minimumBytes)
-            val requestedLimit = if (totalSize > 0L) {
-                min(desired, (totalSize - position).coerceAtLeast(0L))
-            } else {
-                desired
-            }
-            if (requestedLimit <= 0L) {
-                availableUntil = position
-                return
-            }
-            val downloaded = TdlibFileStreamingManager.downloadRange(fileId, position, requestedLimit)
-            sequentialFetches++
-            updateFileState(downloaded)
+
+            refreshFileState()
             if (isCompleted) {
                 val diskSize = currentFileSize()
                 if (diskSize > 0L) {
@@ -214,23 +226,39 @@ class TdlibFileDataSource : BaseDataSource(true) {
                     return
                 }
             }
-            ready = TdlibFileStreamingManager.getDownloadedPrefixSize(fileId, position)
-            if (ready == 0L && downloaded.local.isDownloadingCompleted) {
-                val size = currentFileSize()
-                if (size > position) ready = size - position
-            }
-        }
 
-        availableUntil = position + ready
-        if (lastPrefetchEnd < availableUntil) {
-            lastPrefetchEnd = availableUntil
-        }
-        scheduleLookaheadIfNeeded()
-        if (totalSize <= 0L && ready == 0L && currentFileSize() > 0L) {
-            totalSize = currentFileSize()
-        }
-        if (bytesRemaining == LENGTH_UNSET && totalSize > 0L) {
-            bytesRemaining = (totalSize - position).coerceAtLeast(0L)
+            if (totalSize > 0L && position >= totalSize) {
+                availableUntil = position
+                return
+            }
+
+            val ready = TdlibFileStreamingManager.getDownloadedPrefixSize(fileId, position)
+            if (ready > 0L && randomAccessFile != null) {
+                availableUntil = position + ready
+                if (bytesRemaining == LENGTH_UNSET && totalSize > 0L) {
+                    bytesRemaining = (totalSize - position).coerceAtLeast(0L)
+                }
+                ensureSlidingWindow(position, force = false)
+                return
+            }
+
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = now - waitStartedAt
+            if (elapsed >= MAX_WAIT_TOTAL_MS) {
+                throw IOException("Timed out waiting for TDLib bytes at offset $position")
+            }
+
+            // Ensure a single window covers the current cursor; only re-issue if TDLib
+            // stopped downloading (e.g. transient proxy reconnect) after the stall grace period.
+            if (windowStart < 0L || position < windowStart || position >= windowEnd) {
+                ensureSlidingWindow(position, force = true)
+                lastWindowKickAt = now
+            } else if (!isDownloadingActive && (now - lastWindowKickAt) >= REISSUE_WINDOW_STALL_MS) {
+                ensureSlidingWindow(position, force = true)
+                lastWindowKickAt = now
+            }
+
+            TdlibFileStreamingManager.awaitFileUpdate(fileId, WAIT_SLICE_MS)
         }
     }
 
@@ -246,6 +274,7 @@ class TdlibFileDataSource : BaseDataSource(true) {
         }
         val local = file.local
         val path = local?.path.orEmpty()
+        isDownloadingActive = local?.isDownloadingActive == true
         isCompleted = local?.isDownloadingCompleted == true && path.isNotBlank() && File(path).exists()
         if (path.isNotBlank() && path != filePath && File(path).exists()) {
             runCatching { randomAccessFile?.close() }
