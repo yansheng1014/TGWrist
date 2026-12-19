@@ -136,7 +136,6 @@ fun DownloadsCacheScreen() {
     val listState = rememberTransformingLazyColumnState()
     val overscroll = rememberOverscrollEffect()
     val transformationSpec = rememberTransformationSpec()
-    val surfaceTransformation = remember(transformationSpec) { SurfaceTransformation(transformationSpec) }
     val scope = rememberCoroutineScope()
 
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -358,7 +357,7 @@ fun DownloadsCacheScreen() {
                                 color = MaterialTheme.colorScheme.primary
                             )
                         },
-                        transformation = surfaceTransformation,
+                        transformation = SurfaceTransformation(transformationSpec),
                         modifier = Modifier
                             .fillMaxWidth()
                             .transformedHeight(this, transformationSpec)
@@ -465,7 +464,7 @@ fun DownloadsCacheScreen() {
                     ) { item ->
                         ManagedFileCard(
                             item = item,
-                            transformation = surfaceTransformation,
+                            transformation = SurfaceTransformation(transformationSpec),
                             onClick = {
                                 when (item.category) {
                                     LocalMediaCategory.VIDEO -> {
@@ -502,7 +501,7 @@ fun DownloadsCacheScreen() {
                                 )
                             },
                             secondaryLabel = { Text(formatBytes(snapshot.videoCacheBytes)) },
-                            transformation = surfaceTransformation,
+                            transformation = SurfaceTransformation(transformationSpec),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec)
@@ -523,7 +522,7 @@ fun DownloadsCacheScreen() {
                                 )
                             },
                             secondaryLabel = { Text(formatBytes(snapshot.imageAndThumbCacheBytes)) },
-                            transformation = surfaceTransformation,
+                            transformation = SurfaceTransformation(transformationSpec),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec)
@@ -544,7 +543,7 @@ fun DownloadsCacheScreen() {
                                 )
                             },
                             secondaryLabel = { Text(formatBytes(snapshot.otherCacheBytes)) },
-                            transformation = surfaceTransformation,
+                            transformation = SurfaceTransformation(transformationSpec),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec)

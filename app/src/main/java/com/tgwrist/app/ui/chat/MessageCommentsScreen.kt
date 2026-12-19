@@ -83,7 +83,6 @@ fun MessageCommentsScreen(
     val listState = rememberTransformingLazyColumnState()
     val overscroll = rememberOverscrollEffect()
     val transformationSpec = rememberTransformationSpec()
-    val surfaceTransformation = remember(transformationSpec) { SurfaceTransformation(transformationSpec) }
 
     var loading by remember(sourceChatId, sourceMessageId) { mutableStateOf(true) }
     var loadingMore by remember(sourceChatId, sourceMessageId) { mutableStateOf(false) }
@@ -334,7 +333,7 @@ fun MessageCommentsScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             },
-                            transformation = surfaceTransformation,
+                            transformation = SurfaceTransformation(transformationSpec),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec)
@@ -391,7 +390,7 @@ fun MessageCommentsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
-                                transformation = surfaceTransformation,
+                                transformation = SurfaceTransformation(transformationSpec),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .transformedHeight(this, transformationSpec)
@@ -435,7 +434,7 @@ fun MessageCommentsScreen(
                                 MessageView(
                                     msgList = singleMsgList,
                                     chatObject = chatObj,
-                                    transformation = surfaceTransformation,
+                                    transformation = SurfaceTransformation(transformationSpec),
                                     highlighted = highlightedCommentId == comment.id,
                                     onClick = {
                                         val key = System.currentTimeMillis()
@@ -464,7 +463,7 @@ fun MessageCommentsScreen(
                                     commentDraft = text
                                     sendComment(text)
                                 },
-                                transformationSpec = surfaceTransformation,
+                                transformationSpec = SurfaceTransformation(transformationSpec),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .transformedHeight(this, transformationSpec)
