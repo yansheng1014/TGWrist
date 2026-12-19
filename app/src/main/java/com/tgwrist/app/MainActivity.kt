@@ -57,6 +57,7 @@ import com.tgwrist.app.runtime.UserManager
 import com.tgwrist.app.ui.AboutScreen
 import com.tgwrist.app.ui.CallScreen
 import com.tgwrist.app.ui.Destinations
+import com.tgwrist.app.ui.DownloadsCacheScreen
 import com.tgwrist.app.ui.IMGViewScreen
 import com.tgwrist.app.ui.MediaPickerScreen
 import com.tgwrist.app.ui.PasscodeLockScreen
@@ -65,6 +66,7 @@ import com.tgwrist.app.ui.TestScreen
 import com.tgwrist.app.ui.TextViewScreen
 import com.tgwrist.app.ui.VideoPlayerScreen
 import com.tgwrist.app.ui.chat.ChatScreen
+import com.tgwrist.app.ui.chat.MessageCommentsScreen
 import com.tgwrist.app.ui.login.SplashLoginScreen
 import com.tgwrist.app.ui.main.SplashMainScreen
 import com.tgwrist.app.ui.message.info.MessageInfo
@@ -450,6 +452,33 @@ class MainActivity : ComponentActivity() {
                                 PasscodeSettingsScreen()
                             }
 
+                            // 下载与缓存文件管理
+                            composable(Destinations.DOWNLOADS_CACHE) {
+                                DownloadsCacheScreen()
+                            }
+
+                            // 消息评论区
+                            composable(
+                                route = Destinations.MESSAGE_COMMENTS,
+                                arguments = listOf(
+                                    navArgument("chatId") { type = NavType.LongType },
+                                    navArgument("messageId") { type = NavType.LongType },
+                                    navArgument("targetCommentId") {
+                                        type = NavType.LongType
+                                        defaultValue = 0L
+                                    }
+                                )
+                            ) { backStackEntry ->
+                                val chatId = backStackEntry.arguments?.getLong("chatId") ?: return@composable
+                                val messageId = backStackEntry.arguments?.getLong("messageId") ?: return@composable
+                                val targetCommentId = backStackEntry.arguments?.getLong("targetCommentId", 0L) ?: 0L
+                                MessageCommentsScreen(
+                                    sourceChatId = chatId,
+                                    sourceMessageId = messageId,
+                                    targetCommentId = targetCommentId
+                                )
+                            }
+
                             // 设置页面
                             composable(
                                 route = Destinations.SETTINGS,
@@ -462,11 +491,18 @@ class MainActivity : ComponentActivity() {
                             // 聊天页面
                             composable(
                                 route = Destinations.CHAT,
-                                arguments = listOf(navArgument("chatId") { type = NavType.LongType }),
+                                arguments = listOf(
+                                    navArgument("chatId") { type = NavType.LongType },
+                                    navArgument("messageId") {
+                                        type = NavType.LongType
+                                        defaultValue = 0L
+                                    }
+                                ),
                             ) { backStackEntry ->
                                 val chatId = backStackEntry.arguments?.getLong("chatId")
+                                val messageId = backStackEntry.arguments?.getLong("messageId", 0L) ?: 0L
                                 if (chatId != null) {
-                                    ChatScreen(chatId)
+                                    ChatScreen(chatId = chatId, initialMessageId = messageId)
                                 }
                             }
 

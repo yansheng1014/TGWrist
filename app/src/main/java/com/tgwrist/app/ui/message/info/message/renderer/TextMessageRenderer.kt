@@ -32,6 +32,7 @@ import com.tgwrist.app.ui.message.info.DeleteMessageButton
 import com.tgwrist.app.ui.message.info.EditMessageTextButton
 import com.tgwrist.app.ui.message.info.ForwardMessageButton
 import com.tgwrist.app.ui.message.info.MessageTextView
+import com.tgwrist.app.ui.message.info.ReplyMarkupPanel
 import com.tgwrist.app.ui.message.info.ReplyMessageButton
 import com.tgwrist.app.ui.message.info.TranslationButton
 import com.tgwrist.app.ui.message.info.message.EditTextModelView
@@ -107,6 +108,17 @@ fun TextMessageRenderer(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
+
+            // 机器人内联/回复按钮面板（支持多级切换与实时更新）
+            ReplyMarkupPanel(
+                chatId = messageRenderContext.chatId,
+                messageId = messageRenderContext.messageId,
+                replyMarkup = messageRenderContext.message.replyMarkup,
+                navController = navController,
+                compact = false,
+                useDialog = messageRenderContext.useDialog,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
 
             // 编辑按钮
             if (messageRenderContext.properties?.canBeEdited == true) {

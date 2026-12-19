@@ -111,7 +111,11 @@ object ChatMessagesRepository {
      * 绑定后这个 chat 才被认为是 active，TDLib 回调和分页加载才会写入缓存。
      * 第一个观察者出现时会初始化已读位置，并启动“围绕已读点”的首屏加载。
      */
-    fun bindChat(lifecycleOwner: LifecycleOwner, chatId: Long) {
+    fun bindChat(
+        lifecycleOwner: LifecycleOwner,
+        chatId: Long,
+        initialTargetMessageId: Long = 0L
+    ) {
         val shouldStartInitialLoad = synchronized(lock) {
             val chatIds = ownerChatIds.getOrPut(lifecycleOwner) { mutableSetOf() }
             val isNewBinding = chatIds.add(chatId)
@@ -138,7 +142,13 @@ object ChatMessagesRepository {
 
         // 在锁外启动初始化加载（避免死锁）
         if (shouldStartInitialLoad) {
-            scope.launch { initialLoadAroundReadPositionReserved(chatId) }
+            scope.launch {
+                if (initialTargetMessageId > 0L) {
+                    initialLoadAroundTargetMessageReserved(chatId, initialTargetMessageId)
+                } else {
+                    initialLoadAroundReadPositionReserved(chatId)
+                }
+            }
         }
     }
 
@@ -680,6 +690,137 @@ object ChatMessagesRepository {
 
         Log.d("ChatMessagesRepository", "[JUMP-LATEST] chatId=$chatId start (seed=${seedMessage?.id ?: "none"})")
         scope.launch { loadLatestMessagesFromScratch(chatId) }
+    }
+
+    /**
+     * 跳转到指定消息并拉取其前后上下文（用于点击 TG 消息链接精确跳转）。
+     * 若目标消息已在当前内存窗口且内容非空，则直接回调 true，不重置窗口。
+     */
+    fun jumpToMessage(
+        chatId: Long,
+        targetMessageId: Long,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        if (targetMessageId <= 0L) {
+            onResult?.invoke(false)
+            return
+        }
+
+        // 已经在当前已加载窗口内，直接通知 UI 滚动定位
+        if (_messagesByChat.value[chatId]?.get(targetMessageId) != null) {
+            onResult?.invoke(true)
+            return
+        }
+
+        val shouldStart = synchronized(lock) {
+            if ((chatObserverCount[chatId] ?: 0) <= 0) return@synchronized false
+            if (chatId in initialLoadInflight) return@synchronized false
+            olderHistoryEndReached.remove(chatId)
+            olderNoProgressCount.remove(chatId)
+            currentViewingMessageId.remove(chatId)
+            preloadInflight.remove(chatId)
+            initialLoadInflight.add(chatId)
+            _initialUnreadTargetMessageId.update { it + (chatId to 0L) }
+            true
+        }
+        if (!shouldStart) {
+            onResult?.invoke(false)
+            return
+        }
+
+        scope.launch {
+            val found = try {
+                loadContextAroundTargetMessage(chatId, targetMessageId)
+            } finally {
+                synchronized(lock) { initialLoadInflight.remove(chatId) }
+            }
+            onResult?.invoke(found)
+        }
+    }
+
+    private suspend fun initialLoadAroundTargetMessageReserved(chatId: Long, targetMessageId: Long) {
+        try {
+            val found = loadContextAroundTargetMessage(chatId, targetMessageId)
+            if (found || !isChatActive(chatId)) return
+
+            // 目标消息无法获取（已删除/无权限）：回退到普通围绕已读位置初始化
+            Log.w("ChatMessagesRepository", "[JUMP-MSG] chatId=$chatId target=$targetMessageId not found, falling back to read position")
+            var retryCount = 0
+            while (retryCount <= MAX_RETRY_COUNT && isChatActive(chatId)) {
+                if (doSingleInitialLoadAttempt(chatId, retryCount)) return
+                if (retryCount == MAX_RETRY_COUNT) {
+                    fallbackLoadLatestMessages(chatId)
+                    return
+                }
+                delay((BASE_RETRY_DELAY_MS shl retryCount).milliseconds)
+                retryCount++
+            }
+        } finally {
+            synchronized(lock) { initialLoadInflight.remove(chatId) }
+        }
+    }
+
+    private suspend fun loadContextAroundTargetMessage(chatId: Long, targetMessageId: Long): Boolean {
+        val chat = getChatForInitialLoad(chatId)
+        val targetMsg = when (val res = sendTdRequest(TdApi.GetMessage(chatId, targetMessageId))) {
+            is TdApi.Message -> res
+            else -> null
+        }
+        if (!isChatActive(chatId)) return false
+
+        val historyMessages = when (
+            val res = sendTdRequest(TdApi.GetChatHistory(chatId, targetMessageId, -10, 21, false))
+        ) {
+            is TdApi.Messages -> res.messages?.filterNotNull().orEmpty()
+            else -> emptyList()
+        }
+        if (!isChatActive(chatId)) return false
+
+        val contextMap = LinkedHashMap<Long, TdApi.Message>()
+        if (targetMsg != null) {
+            contextMap[targetMsg.id] = targetMsg
+        }
+        historyMessages.forEach { msg ->
+            contextMap[msg.id] = msg
+        }
+
+        if (targetMessageId !in contextMap) {
+            Log.w("ChatMessagesRepository", "[JUMP-MSG] chatId=$chatId target=$targetMessageId missing from GetMessage and history")
+            return false
+        }
+
+        val maxLoadedId = contextMap.keys.maxOrNull() ?: targetMessageId
+        val newerCount = contextMap.keys.count { it > targetMessageId }
+        val latestKnownId = maxOf(
+            chat?.lastMessage?.id ?: 0L,
+            ChatsRepository.getChatLastMessage(chatId)?.id ?: 0L
+        )
+        val hasMoreNewer = when {
+            latestKnownId > 0L && maxLoadedId < latestKnownId -> true
+            newerCount >= 10 -> true
+            else -> false
+        }
+
+        _messagesByChat.update { prev ->
+            if (!isChatActive(chatId)) return@update prev
+            prev + (chatId to contextMap.toMap())
+        }
+
+        synchronized(lock) {
+            if ((chatObserverCount[chatId] ?: 0) > 0) {
+                olderHistoryEndReached.remove(chatId)
+                olderNoProgressCount.remove(chatId)
+                newerAnchorMessageId[chatId] = if (hasMoreNewer) maxLoadedId else null
+                initialLoadDone.add(chatId)
+                _initialUnreadTargetMessageId.update { it + (chatId to 0L) }
+                _initialLoadFinished.update { it + (chatId to true) }
+            }
+        }
+        Log.d(
+            "ChatMessagesRepository",
+            "[JUMP-MSG] chatId=$chatId target=$targetMessageId loaded=${contextMap.size} max=$maxLoadedId latestKnown=$latestKnownId hasMoreNewer=$hasMoreNewer"
+        )
+        return true
     }
 
     /**
@@ -1337,14 +1478,17 @@ object ChatMessagesRepository {
             }
         }
 
-        // 编辑时间变更：TDLib 只给 editDate，这里用 copy 更新已有消息。
+        // 编辑时间或按钮面板变更：TDLib 通过 UpdateMessageEdited 同步 editDate 与 replyMarkup（机器人切换多级菜单/翻页依赖此字段）。
         TgClient.subscribe(TdApi.UpdateMessageEdited::class.java) { update ->
             if (!isChatActive(update.chatId)) return@subscribe
             scope.launch {
                 _messagesByChat.update { prev ->
                     val current = prev[update.chatId] ?: return@update prev
                     val old = current[update.messageId] ?: return@update prev
-                    val next = old.copy(editDate = update.editDate)
+                    val next = old.copy(
+                        editDate = update.editDate,
+                        replyMarkup = update.replyMarkup
+                    )
                     val newChatMap = current.toMutableMap().apply {
                         this[update.messageId] = next
                     }

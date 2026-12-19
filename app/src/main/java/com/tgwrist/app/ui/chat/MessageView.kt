@@ -3,7 +3,9 @@ package com.tgwrist.app.ui.chat
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DoneAll
@@ -68,10 +71,13 @@ import com.tgwrist.app.R
 import com.tgwrist.app.media.TdlibVideoUri
 import com.tgwrist.app.runtime.Config
 import com.tgwrist.app.runtime.TgClient
+import com.tgwrist.app.ui.Destinations
 import com.tgwrist.app.ui.ThumbnailChatPhoto
 import com.tgwrist.app.ui.formatVideoPreviewDuration
 import com.tgwrist.app.ui.isPlayableVideoDocument
 import com.tgwrist.app.ui.isStaticImageThumbnail
+import com.tgwrist.app.ui.message.info.ReplyMarkupPanel
+import com.tgwrist.app.utils.LocalGlobalAppState
 import com.tgwrist.app.utils.handleAllMessages
 import com.tgwrist.app.utils.time
 import kotlinx.coroutines.Dispatchers
@@ -90,11 +96,13 @@ fun MessageView(
     transformation: SurfaceTransformation?,
     selected: Boolean = false,
     isSelectionMode: Boolean = false,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     onDirectPlayVideo: ((target: String, startPositionMs: Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val navController = LocalGlobalAppState.current.navController
     val youString = stringResource(id = R.string.You)
 
     // State 初始化优化：
@@ -277,6 +285,16 @@ fun MessageView(
         }
     }
 
+    val highlightBorderColor by animateColorAsState(
+        targetValue = if (highlighted && !selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 350),
+        label = "message_highlight_border"
+    )
+
     AppCard(
         onClick = { onClick.invoke() },
         onLongClick = onLongClick,
@@ -290,13 +308,17 @@ fun MessageView(
                 titleColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 timeColor = MaterialTheme.colorScheme.onPrimaryContainer
             )
+        } else if (highlighted) {
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+            )
         } else {
             CardDefaults.cardColors()
         },
-        border = if (selected) {
-            BorderStroke(width = 1.dp, color = MaterialTheme.colorScheme.primary)
-        } else {
-            null
+        border = when {
+            selected -> BorderStroke(width = 1.dp, color = MaterialTheme.colorScheme.primary)
+            highlighted -> BorderStroke(width = 1.5.dp, color = highlightBorderColor)
+            else -> null
         },
         appName = {
             if (isYou || representMessage?.isOutgoing == true) {
@@ -417,6 +439,59 @@ fun MessageView(
                 onDirectPlayVideo = onDirectPlayVideo,
                 modifier = Modifier.padding(top = 6.dp)
             )
+        }
+        val inlineKeyboardMsg = remember(msgList) {
+            msgList.singleOrNull()?.takeIf { it.replyMarkup is TdApi.ReplyMarkupInlineKeyboard }
+        }
+        if (inlineKeyboardMsg != null) {
+            ReplyMarkupPanel(
+                chatId = chatObject.id,
+                messageId = inlineKeyboardMsg.id,
+                replyMarkup = inlineKeyboardMsg.replyMarkup,
+                navController = navController,
+                compact = true,
+                enabled = !isSelectionMode,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+        }
+        val commentsMsg = remember(msgList) {
+            msgList.singleOrNull()?.takeIf { msg ->
+                val replyInfo = msg.interactionInfo?.replyInfo
+                replyInfo != null && (msg.isChannelPost || replyInfo.replyCount > 0)
+            }
+        }
+        if (commentsMsg != null) {
+            val replyCount = commentsMsg.interactionInfo?.replyInfo?.replyCount ?: 0
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
+                    .clickable(enabled = !isSelectionMode) {
+                        navController?.navigate(Destinations.messageComments(chatObject.id, commentsMsg.id))
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChatBubbleOutline,
+                    contentDescription = stringResource(R.string.comments_title),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = if (replyCount > 0) {
+                        stringResource(R.string.comments_count, replyCount)
+                    } else {
+                        stringResource(R.string.comments_open)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

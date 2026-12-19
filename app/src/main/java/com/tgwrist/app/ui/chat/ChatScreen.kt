@@ -1,5 +1,8 @@
 package com.tgwrist.app.ui.chat
 
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
@@ -305,7 +308,7 @@ private fun PlaceholderMessage(
 }
 
 @Composable
-fun ChatScreen(chatId: Long) {
+fun ChatScreen(chatId: Long, initialMessageId: Long = 0L) {
     val context = LocalContext.current
     val appState = LocalGlobalAppState.current
     val navController = appState.navController
@@ -317,6 +320,7 @@ fun ChatScreen(chatId: Long) {
     val lifecycleOwner = LocalLifecycleOwner.current
     // 是否已恢复滚动位置（防止重复恢复）
     var hasRestoredScroll by remember { mutableStateOf(false) }
+    var highlightedMessageId by remember(chatId, initialMessageId) { mutableLongStateOf(0L) }
 
     // 媒体选择由 ChatViewModel 持有，跟随当前聊天页生命周期
     val chatViewModel: ChatViewModel = viewModel { ChatViewModel(chatId) }
@@ -448,14 +452,27 @@ fun ChatScreen(chatId: Long) {
         }
     }
 
-    LaunchedEffect(lifecycleOwner, chatId) {
-        ChatMessagesRepository.bindChat(lifecycleOwner, chatId)
+    var hasJumpedToInitialMessage by rememberSaveable(screenKey, initialMessageId) {
+        mutableStateOf(false)
+    }
+    var hasTriedFallbackJump by rememberSaveable(screenKey, initialMessageId) {
+        mutableStateOf(false)
+    }
+
+    LaunchedEffect(lifecycleOwner, chatId, initialMessageId) {
+        ChatMessagesRepository.bindChat(
+            lifecycleOwner = lifecycleOwner,
+            chatId = chatId,
+            initialTargetMessageId = initialMessageId
+        )
         // 轮询同步初始 noMoreNewer 状态（最多等3秒）
         repeat(15) {
             delay(200.milliseconds)
             if (ChatMessagesRepository.isAtLatestMessage(chatId)) {
                 noMoreNewer = true
                 return@LaunchedEffect
+            } else {
+                noMoreNewer = false
             }
         }
     }
@@ -509,7 +526,54 @@ fun ChatScreen(chatId: Long) {
         }
     }
 
-    LaunchedEffect(messageGroups.size, initialLoadFinished, initialUnreadTargetMessageId) {
+    LaunchedEffect(highlightedMessageId) {
+        if (highlightedMessageId > 0L) {
+            delay(2400.milliseconds)
+            highlightedMessageId = 0L
+        }
+    }
+
+    LaunchedEffect(messageGroups.size, initialLoadFinished, initialUnreadTargetMessageId, initialMessageId) {
+        // 优先处理 TG 消息链接指定的目标消息定位（支持冷启动进入及同频道内二次跳转）
+        if (initialMessageId > 0L && !hasJumpedToInitialMessage && initialLoadFinished) {
+            val targetGroup = messageGroups.firstOrNull { group ->
+                group.messageIds.contains(initialMessageId)
+            }
+            if (targetGroup != null) {
+                delay(120.milliseconds)
+                val targetIndex = findItemIndexByKey(
+                    messageGroups,
+                    "msgs_${targetGroup.key}",
+                    lastReadInboxMessageId,
+                    initialUnreadCount
+                )
+                if (targetIndex != null && targetIndex < listState.layoutInfo.totalItemsCount) {
+                    listState.scrollToItem(targetIndex, 0)
+                    noMoreNewer = !ChatMessagesRepository.needsJumpToLatest(chatId)
+                    highlightedMessageId = initialMessageId
+                    hasJumpedToInitialMessage = true
+                    hasRestoredScroll = true
+                    return@LaunchedEffect
+                }
+            } else if (!hasTriedFallbackJump) {
+                // 若该会话此前已打开并停在其他区域，主动拉取目标消息上下文
+                hasTriedFallbackJump = true
+                ChatMessagesRepository.jumpToMessage(chatId, initialMessageId) { found ->
+                    if (!found) {
+                        Handler(Looper.getMainLooper()).post {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.message_not_found),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        hasJumpedToInitialMessage = true
+                    }
+                }
+                return@LaunchedEffect
+            }
+        }
+
         if (!hasRestoredScroll && messageGroups.isNotEmpty() && initialLoadFinished) {
             delay(100.milliseconds)
 
@@ -779,6 +843,7 @@ fun ChatScreen(chatId: Long) {
                                                     transformation = SurfaceTransformation(transformationSpec),
                                                     selected = selectedForActionGroupKeys.contains(group.key),
                                                     isSelectionMode = selectedForActionGroupKeys.isNotEmpty(),
+                                                    highlighted = highlightedMessageId > 0L && group.messageIds.contains(highlightedMessageId),
                                                     onClick = {
                                                         if (selectedForActionGroupKeys.isNotEmpty()) {
                                                             // 选中模式下点击：切换该项的选中状态

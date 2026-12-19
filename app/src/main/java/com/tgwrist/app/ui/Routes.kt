@@ -11,7 +11,7 @@ import android.net.Uri
 
 object Destinations {
     const val HOME = "home"
-    const val CHAT = "chat/{chatId}"
+    const val CHAT = "chat/{chatId}?messageId={messageId}"
     const val SETTINGS = "settings/{index}"
     const val ABOUT = "about"
     const val LOGIN = "login"
@@ -24,9 +24,15 @@ object Destinations {
     const val NETWORK = "network"
     const val ADD_PROXY = "addProxy"
     const val PASSCODE_SETTINGS = "passcodeSettings"
+    const val DOWNLOADS_CACHE = "downloadsCache"
+    const val MESSAGE_COMMENTS = "comments/{chatId}/{messageId}?targetCommentId={targetCommentId}"
     const val TEST = "test"
     // 方便跳转的辅助函数
-    fun chat(id: Long) = "chat/$id"
+    fun chat(id: Long, messageId: Long = 0L) =
+        if (messageId > 0L) "chat/$id?messageId=$messageId" else "chat/$id"
+    fun messageComments(chatId: Long, messageId: Long, targetCommentId: Long = 0L): String =
+        if (targetCommentId > 0L) "comments/$chatId/$messageId?targetCommentId=$targetCommentId"
+        else "comments/$chatId/$messageId"
     fun messageInfo(chatId: Long, key: Long, showMsgsInfo: Boolean = true): String {
         return "messageInfo/$chatId/$key/$showMsgsInfo"
     }

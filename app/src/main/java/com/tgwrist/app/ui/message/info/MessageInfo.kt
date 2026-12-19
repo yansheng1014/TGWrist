@@ -236,7 +236,21 @@ fun MessageInfo(chatId: Long, msgIdList: List<Long>, showMsgsInfo: Boolean = tru
         return
     }
 
-    val pagerState = rememberPagerState(initialPage = 0) { messages.size + if (showMsgsInfo) 1 else 0 }
+    val infoPages = remember(messages, showMsgsInfo) {
+        buildList {
+            messages.forEach { msg ->
+                add(MessageInfoPage.Content(msg))
+                if (msg.content !is TdApi.MessageText && msg.replyMarkup.hasInteractiveButtons()) {
+                    add(MessageInfoPage.BotPanel(msg))
+                }
+            }
+            if (showMsgsInfo) {
+                add(MessageInfoPage.Meta)
+            }
+        }
+    }
+
+    val pagerState = rememberPagerState(initialPage = 0) { infoPages.size }
 
     AppScaffold(timeText = { StatusTimeText() }) {
         // Dialog 提示
@@ -276,7 +290,8 @@ fun MessageInfo(chatId: Long, msgIdList: List<Long>, showMsgsInfo: Boolean = tru
                 rotaryScrollableBehavior = null
             ) { page ->
                 AnimatedPage(pageIndex = page, pagerState = pagerState) {
-                    if (page == messages.size) {
+                    val infoPage = infoPages.getOrNull(page) ?: return@AnimatedPage
+                    if (infoPage is MessageInfoPage.Meta) {
                         val listState = rememberTransformingLazyColumnState()
                         val overscroll = rememberOverscrollEffect()
 
@@ -448,6 +463,7 @@ fun MessageInfo(chatId: Long, msgIdList: List<Long>, showMsgsInfo: Boolean = tru
                                         // 解析转发来源名称
                                         var forwardName by remember { mutableStateOf("") }
                                         var forwardChatId by remember { mutableStateOf<Long?>(null) }
+                                        var forwardMessageId by remember { mutableStateOf(0L) }
                                         var isAnonymousForward by remember { mutableStateOf(false) }
 
                                         LaunchedEffect(forwardInfo) {
@@ -476,6 +492,7 @@ fun MessageInfo(chatId: Long, msgIdList: List<Long>, showMsgsInfo: Boolean = tru
                                                 }
                                                 is TdApi.MessageOriginChannel -> {
                                                     forwardChatId = origin.chatId
+                                                    forwardMessageId = origin.messageId
                                                     val title = suspendCancellableCoroutine { cont ->
                                                         TgClient.send(TdApi.GetChat(origin.chatId)) { res ->
                                                             cont.resume(if (res is TdApi.Chat) res.title else "")
@@ -504,7 +521,7 @@ fun MessageInfo(chatId: Long, msgIdList: List<Long>, showMsgsInfo: Boolean = tru
                                                 title = { Text(stringResource(R.string.Forwarded_from)) },
                                                 onClick = {
                                                     if (!isAnonymousForward && forwardChatId != null) {
-                                                        navController.navigate(Destinations.chat(forwardChatId!!))
+                                                        navController.navigate(Destinations.chat(forwardChatId!!, forwardMessageId))
                                                     }
                                                 },
                                                 onLongClick = {
@@ -561,12 +578,9 @@ fun MessageInfo(chatId: Long, msgIdList: List<Long>, showMsgsInfo: Boolean = tru
                                         TitleCard(
                                             title = { Text(stringResource(R.string.Reply_to)) },
                                             onClick = {
-                                                if (isSameChat && replyMessage != null) {
-                                                    // 打开回复消息的 MessageInfo
-                                                    val key = System.currentTimeMillis()
-                                                    appState.sharedMessageInfo[SharedMessageInfoKey(chatId, key)] =
-                                                        SharedMessageInfoData(listOf(replyMessage!!.id))
-                                                    navController.navigate(Destinations.messageInfo(chatId, key))
+                                                val targetChatId = if (replyTo.chatId == 0L) chatId else replyTo.chatId
+                                                if (replyTo.messageId > 0L) {
+                                                    navController.navigate(Destinations.chat(targetChatId, replyTo.messageId))
                                                 }
                                             },
                                             onLongClick = {
@@ -639,6 +653,34 @@ fun MessageInfo(chatId: Long, msgIdList: List<Long>, showMsgsInfo: Boolean = tru
                                                 }
                                             ) {
                                                 Text(forwardCount.toString())
+                                            }
+                                        }
+                                    }
+                                    // 评论区 / 讨论串入口
+                                    val replyInfo = interactionInfo.replyInfo
+                                    val firstProps = firstMessage?.let { messagePropertiesById[it.id] }
+                                    val canOpenComments = firstMessage != null && (
+                                        (replyInfo != null && (firstMessage.isChannelPost || replyInfo.replyCount > 0)) ||
+                                            firstProps?.canGetMessageThread == true
+                                        )
+                                    if (canOpenComments) {
+                                        val count = replyInfo?.replyCount ?: 0
+                                        item {
+                                            TitleCard(
+                                                title = { Text(stringResource(R.string.comments_title)) },
+                                                onClick = {
+                                                    navController.navigate(
+                                                        Destinations.messageComments(chatId, firstMessage!!.id)
+                                                    )
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = if (count > 0) {
+                                                        stringResource(R.string.comments_count, count)
+                                                    } else {
+                                                        stringResource(R.string.comments_open)
+                                                    }
+                                                )
                                             }
                                         }
                                     }
@@ -759,8 +801,20 @@ fun MessageInfo(chatId: Long, msgIdList: List<Long>, showMsgsInfo: Boolean = tru
                                 }
                             }
                         }
+                    } else if (infoPage is MessageInfoPage.BotPanel) {
+                        val message = infoPage.message
+                        BotKeyboardPage(
+                            chatId = chatId,
+                            messageId = message.id,
+                            replyMarkup = message.replyMarkup,
+                            navController = navController,
+                            useDialog = { dialog ->
+                                dialogItem = dialog
+                                isShowDialog = true
+                            }
+                        )
                     } else {
-                        val message = messages[page]
+                        val message = (infoPage as MessageInfoPage.Content).message
                         // 标记已经查看消息
                         LaunchedEffect(message.id, chatId) {
                             TgClient.send(
@@ -794,4 +848,10 @@ fun MessageInfo(chatId: Long, msgIdList: List<Long>, showMsgsInfo: Boolean = tru
             }
         }
     }
+}
+
+private sealed interface MessageInfoPage {
+    data class Content(val message: TdApi.Message) : MessageInfoPage
+    data class BotPanel(val message: TdApi.Message) : MessageInfoPage
+    data object Meta : MessageInfoPage
 }

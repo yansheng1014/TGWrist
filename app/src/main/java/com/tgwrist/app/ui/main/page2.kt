@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -34,6 +35,7 @@ import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
@@ -245,6 +247,31 @@ internal fun Page2() {
                             )
                         }
                     }
+                }
+                item(key = "profile_downloads_cache") {
+                    FilledTonalButton(
+                        onClick = {
+                            navController?.navigate(Destinations.DOWNLOADS_CACHE)
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = null
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.downloads_and_cache),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        transformation = SurfaceTransformation(transformationSpec),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec)
+                            .padding(horizontal = 5.dp)
+                    )
                 }
             }
         }

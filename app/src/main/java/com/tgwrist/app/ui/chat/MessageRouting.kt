@@ -35,6 +35,7 @@ fun MessageRouting(
     transformation: SurfaceTransformation?,
     selected: Boolean = false,
     isSelectionMode: Boolean = false,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     onDirectPlayVideo: ((target: String, startPositionMs: Long) -> Unit)? = null
@@ -357,6 +358,7 @@ fun MessageRouting(
                 transformation = transformation,
                 selected = selected,
                 isSelectionMode = isSelectionMode,
+                highlighted = highlighted,
                 onClick = onClick,
                 onLongClick = onLongClick,
                 onDirectPlayVideo = onDirectPlayVideo

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
@@ -217,6 +218,11 @@ fun buildSettingItems(
         val baseDir = context.getExternalFilesDir(null)
         listOf(
             SettingItem.Title(titleRes = R.string.Storage_management),
+            SettingItem.ClickAndOpenPage(
+                titleRes = R.string.downloads_and_cache,
+                pageRoute = Destinations.DOWNLOADS_CACHE,
+                icon = { Icon(Icons.Rounded.Download, contentDescription = null) }
+            ),
             SettingItem.SmallTitle(titleRes = R.string.Click_button_clear),
             // Photos
             SettingItem.Click(

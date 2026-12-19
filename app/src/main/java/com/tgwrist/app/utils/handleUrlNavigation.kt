@@ -1,9 +1,11 @@
 package com.tgwrist.app.utils
 
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,11 +35,15 @@ fun handleUrlNavigation(url: String, context: Context, navController: NavControl
                     // 1. 聊天与消息跳转
                     // ====================================================
                     is TdApi.InternalLinkTypePublicChat -> {
-                        val username = linkTypeResult.chatUsername
-                        TgClient.send(TdApi.SearchPublicChat(username)) { chatResult ->
-                            if (chatResult is TdApi.Chat) {
-                                Handler(Looper.getMainLooper()).post {
-                                    navController.navigate(Destinations.chat(chatResult.id))
+                        if (looksLikeTelegramMessageLink(url)) {
+                            handleMessageLink(url, context, navController)
+                        } else {
+                            val username = linkTypeResult.chatUsername
+                            TgClient.send(TdApi.SearchPublicChat(username)) { chatResult ->
+                                if (chatResult is TdApi.Chat) {
+                                    Handler(Looper.getMainLooper()).post {
+                                        navController.navigate(Destinations.chat(chatResult.id))
+                                    }
                                 }
                             }
                         }
@@ -82,17 +88,52 @@ fun handleUrlNavigation(url: String, context: Context, navController: NavControl
                     // ====================================================
                     // 5. 兜底逻辑
                     // ====================================================
-                    is TdApi.InternalLinkTypeUnknownDeepLink -> openExternalFallback(context, url, linkNotSupported)
+                    is TdApi.InternalLinkTypeUnknownDeepLink -> {
+                        if (looksLikeTelegramMessageLink(url)) {
+                            handleMessageLink(url, context, navController)
+                        } else {
+                            openExternalFallback(context, url, linkNotSupported)
+                        }
+                    }
                     else -> {
                         println("Unhandled link type: ${linkTypeResult.javaClass.simpleName}")
-                        openExternalFallback(context, url, linkNotSupported)
+                        if (looksLikeTelegramMessageLink(url)) {
+                            handleMessageLink(url, context, navController)
+                        } else {
+                            openExternalFallback(context, url, linkNotSupported)
+                        }
                     }
                 }
             } else {
-                openExternalFallback(context, url, linkNotSupported)
+                if (looksLikeTelegramMessageLink(url)) {
+                    handleMessageLink(url, context, navController)
+                } else {
+                    openExternalFallback(context, url, linkNotSupported)
+                }
             }
         }
     }
+}
+
+private val MESSAGE_LINK_PATTERN = Regex(
+    """^(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/(?:c/\d+/\d+(?:/\d+)?|[A-Za-z0-9_]+/\d+(?:/\d+)?)(?:[?#].*)?$""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun looksLikeTelegramMessageLink(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.startsWith("tg://privatepost", ignoreCase = true) ||
+        trimmed.startsWith("tg://openmessage", ignoreCase = true) ||
+        trimmed.startsWith("tg://resolve", ignoreCase = true)
+    ) {
+        return true
+    }
+    return MESSAGE_LINK_PATTERN.matches(trimmed) ||
+        trimmed.contains("?comment=", ignoreCase = true) ||
+        trimmed.contains("&comment=", ignoreCase = true) ||
+        trimmed.contains("?thread=", ignoreCase = true) ||
+        trimmed.contains("&thread=", ignoreCase = true)
 }
 
 private fun openExternalFallback(context: Context, url: String, linkNotSupported: String) {
@@ -238,16 +279,81 @@ fun handleBotStart(username: String, param: String, context: Context, navControl
 }
 
 fun handleMessageLink(url: String, context: Context, navController: NavController) {
-    TgClient.send(TdApi.GetMessageLinkInfo(url)) { result ->
+    val normalizedUrl = url.trim().let {
+        if (!it.contains("://")) "https://$it" else it
+    }
+    val parsedUri = runCatching { normalizedUrl.toUri() }.getOrNull()
+    val hasCommentOrThreadQuery = parsedUri?.let { uri ->
+        !uri.getQueryParameter("comment").isNullOrBlank() ||
+            !uri.getQueryParameter("thread").isNullOrBlank()
+    } == true
+
+    TgClient.send(TdApi.GetMessageLinkInfo(normalizedUrl)) { result ->
         Handler(Looper.getMainLooper()).post {
             if (result is TdApi.MessageLinkInfo && result.chatId != 0L) {
-                navController.navigate(Destinations.chat(result.chatId))
+                val targetMessageId = result.message?.id ?: 0L
+                val topic = result.topicId
+                // 评论/讨论串链接（如 t.me/channel/123?comment=456 或 ?thread=123）优先直接打开评论区并高亮目标评论
+                if (hasCommentOrThreadQuery && topic is TdApi.MessageTopicThread && topic.messageThreadId > 0L) {
+                    navController.navigate(
+                        Destinations.messageComments(
+                            chatId = result.chatId,
+                            messageId = topic.messageThreadId,
+                            targetCommentId = targetMessageId
+                        )
+                    )
+                } else {
+                    navController.navigate(Destinations.chat(result.chatId, targetMessageId))
+                }
             } else {
+                // 兜底：若为公开频道消息链接（如 t.me/username/123 或 tg://resolve?domain=...&post=...），尝试直接解析频道并定位
+                if (tryResolveFallbackUsernameLink(parsedUri, context, navController)) {
+                    return@post
+                }
                 // 无法解析消息链接：tg:// 深链接绝不再回抛 ACTION_VIEW，避免自我拉起死循环
                 openExternalFallback(context, url, context.getString(R.string.link_not_supported))
             }
         }
     }
+}
+
+private fun tryResolveFallbackUsernameLink(
+    uri: Uri?,
+    context: Context,
+    navController: NavController
+): Boolean {
+    if (uri == null) return false
+    val scheme = uri.scheme?.lowercase()
+    val username: String? = when (scheme) {
+        "tg" -> uri.getQueryParameter("domain")?.takeIf { it.isNotBlank() }
+        "http", "https" -> {
+            val host = uri.host?.lowercase()
+            if (host == "t.me" || host == "telegram.me" || host == "telegram.dog" || host == "www.t.me") {
+                val segments = uri.pathSegments
+                if (segments.isNotEmpty() && segments[0] != "c" && !segments[0].startsWith("+")) {
+                    segments[0]
+                } else null
+            } else null
+        }
+        else -> null
+    }
+    if (username.isNullOrBlank()) return false
+
+    val postNumber = when (scheme) {
+        "tg" -> uri.getQueryParameter("post")?.toLongOrNull()
+        else -> uri.pathSegments.getOrNull(1)?.toLongOrNull()
+    }
+    TgClient.send(TdApi.SearchPublicChat(username)) { chatRes ->
+        Handler(Looper.getMainLooper()).post {
+            if (chatRes is TdApi.Chat) {
+                val targetId = if (postNumber != null && postNumber > 0L) postNumber shl 20 else 0L
+                navController.navigate(Destinations.chat(chatRes.id, targetId))
+            } else {
+                Toast.makeText(context, context.getString(R.string.link_not_supported), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    return true
 }
 
 fun copyToClipboard(text: String) {
