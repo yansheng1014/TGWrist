@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material3.AlertDialog
@@ -135,6 +136,7 @@ fun DownloadsCacheScreen() {
     val listState = rememberTransformingLazyColumnState()
     val overscroll = rememberOverscrollEffect()
     val transformationSpec = rememberTransformationSpec()
+    val surfaceTransformation = remember(transformationSpec) { SurfaceTransformation(transformationSpec) }
     val scope = rememberCoroutineScope()
 
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -356,7 +358,7 @@ fun DownloadsCacheScreen() {
                                 color = MaterialTheme.colorScheme.primary
                             )
                         },
-                        transformation = SurfaceTransformation(transformationSpec),
+                        transformation = surfaceTransformation,
                         modifier = Modifier
                             .fillMaxWidth()
                             .transformedHeight(this, transformationSpec)
@@ -398,14 +400,7 @@ fun DownloadsCacheScreen() {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val filters = listOf(
-                            LocalFileFilter.ALL to R.string.downloads_filter_all,
-                            LocalFileFilter.VIDEO to R.string.downloads_filter_video,
-                            LocalFileFilter.IMAGE to R.string.downloads_filter_image,
-                            LocalFileFilter.AUDIO_DOC to R.string.downloads_filter_audio_doc,
-                            LocalFileFilter.SAVED to R.string.downloads_filter_saved,
-                        )
-                        filters.forEach { (filter, labelRes) ->
+                        FILE_FILTERS.forEach { (filter, labelRes) ->
                             val selected = selectedFilter == filter
                             Box(
                                 modifier = Modifier
@@ -463,31 +458,33 @@ fun DownloadsCacheScreen() {
                         }
                     }
                 } else {
-                    filteredFiles.forEach { item ->
-                        item(key = item.id) {
-                            ManagedFileCard(
-                                item = item,
-                                transformation = SurfaceTransformation(transformationSpec),
-                                onClick = {
-                                    when (item.category) {
-                                        LocalMediaCategory.VIDEO -> {
-                                            navController?.navigate(Destinations.videoView(item.openTarget))
-                                        }
-                                        LocalMediaCategory.IMAGE -> {
-                                            navController?.navigate(Destinations.imgView(item.openTarget))
-                                        }
-                                        LocalMediaCategory.AUDIO,
-                                        LocalMediaCategory.DOCUMENT -> {
-                                            openExternalFile(context, item)
-                                        }
+                    items(
+                        items = filteredFiles,
+                        key = { it.id },
+                        contentType = { it.category }
+                    ) { item ->
+                        ManagedFileCard(
+                            item = item,
+                            transformation = surfaceTransformation,
+                            onClick = {
+                                when (item.category) {
+                                    LocalMediaCategory.VIDEO -> {
+                                        navController?.navigate(Destinations.videoView(item.openTarget))
                                     }
-                                },
-                                onLongClick = { pendingDeleteFile = item },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .transformedHeight(this, transformationSpec)
-                            )
-                        }
+                                    LocalMediaCategory.IMAGE -> {
+                                        navController?.navigate(Destinations.imgView(item.openTarget))
+                                    }
+                                    LocalMediaCategory.AUDIO,
+                                    LocalMediaCategory.DOCUMENT -> {
+                                        openExternalFile(context, item)
+                                    }
+                                }
+                            },
+                            onLongClick = { pendingDeleteFile = item },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec)
+                        )
                     }
                 }
 
@@ -505,7 +502,7 @@ fun DownloadsCacheScreen() {
                                 )
                             },
                             secondaryLabel = { Text(formatBytes(snapshot.videoCacheBytes)) },
-                            transformation = SurfaceTransformation(transformationSpec),
+                            transformation = surfaceTransformation,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec)
@@ -526,7 +523,7 @@ fun DownloadsCacheScreen() {
                                 )
                             },
                             secondaryLabel = { Text(formatBytes(snapshot.imageAndThumbCacheBytes)) },
-                            transformation = SurfaceTransformation(transformationSpec),
+                            transformation = surfaceTransformation,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec)
@@ -547,7 +544,7 @@ fun DownloadsCacheScreen() {
                                 )
                             },
                             secondaryLabel = { Text(formatBytes(snapshot.otherCacheBytes)) },
-                            transformation = SurfaceTransformation(transformationSpec),
+                            transformation = surfaceTransformation,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec)
@@ -584,12 +581,16 @@ private fun ManagedFileCard(
         appImage = {
             when (item.category) {
                 LocalMediaCategory.IMAGE -> {
+                    val imageRequest = remember(context, item.id, item.lastModifiedMs) {
+                        ImageRequest.Builder(context)
+                            .data(item.contentUri ?: item.file ?: item.openTarget)
+                            .size(Size(84, 84))
+                            .crossfade(false)
+                            .build()
+                    }
                     Image(
                         painter = rememberAsyncImagePainter(
-                            model = ImageRequest.Builder(context)
-                                .data(item.contentUri ?: item.file ?: item.openTarget)
-                                .size(Size(96, 96))
-                                .build()
+                            model = imageRequest
                         ),
                         contentDescription = item.name,
                         contentScale = ContentScale.Crop,
@@ -643,8 +644,9 @@ private fun ManagedFileCard(
             }
         },
         time = {
+            val formattedSize = remember(item.sizeBytes) { formatBytes(item.sizeBytes) }
             Text(
-                text = formatBytes(item.sizeBytes),
+                text = formattedSize,
                 maxLines = 1
             )
         },
@@ -659,8 +661,9 @@ private fun ManagedFileCard(
         modifier = modifier
     ) {
         if (item.lastModifiedMs > 0L) {
+            val formattedDate = remember(context, item.lastModifiedMs) { date(context, item.lastModifiedMs) }
             Text(
-                text = date(context, item.lastModifiedMs),
+                text = formattedDate,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
@@ -669,9 +672,25 @@ private fun ManagedFileCard(
     }
 }
 
+private val FILE_FILTERS = listOf(
+    LocalFileFilter.ALL to R.string.downloads_filter_all,
+    LocalFileFilter.VIDEO to R.string.downloads_filter_video,
+    LocalFileFilter.IMAGE to R.string.downloads_filter_image,
+    LocalFileFilter.AUDIO_DOC to R.string.downloads_filter_audio_doc,
+    LocalFileFilter.SAVED to R.string.downloads_filter_saved,
+)
+
 private val VIDEO_CACHE_FOLDERS = listOf("videos", "video_notes", "animations")
 private val IMAGE_CACHE_FOLDERS = listOf("photos", "thumbnails")
 private val OTHER_CACHE_FOLDERS = listOf("documents", "voice", "music", "temp")
+private val ALL_CACHE_FOLDERS = VIDEO_CACHE_FOLDERS + IMAGE_CACHE_FOLDERS + OTHER_CACHE_FOLDERS
+private val VIDEO_CACHE_FOLDER_SET = VIDEO_CACHE_FOLDERS.toHashSet()
+private val IMAGE_CACHE_FOLDER_SET = IMAGE_CACHE_FOLDERS.toHashSet()
+private val VIDEO_EXTENSIONS = hashSetOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp", "ts")
+private val IMAGE_EXTENSIONS = hashSetOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
+private val AUDIO_EXTENSIONS = hashSetOf("mp3", "m4a", "ogg", "oga", "opus", "flac", "wav", "aac")
+private val BYTE_UNITS = arrayOf("B", "KB", "MB", "GB", "TB")
+private val BYTE_FORMATTER = ThreadLocal.withInitial { DecimalFormat("0.##") }
 
 private fun scanDownloadsAndCache(context: Context): DownloadsCacheSnapshot {
     val externalBase = context.getExternalFilesDir(null)
@@ -683,35 +702,39 @@ private fun scanDownloadsAndCache(context: Context): DownloadsCacheSnapshot {
 
     if (externalBase != null) {
         // 扫描 TDLib 媒体缓存目录
-        (VIDEO_CACHE_FOLDERS + IMAGE_CACHE_FOLDERS + OTHER_CACHE_FOLDERS).forEach { folderName ->
+        ALL_CACHE_FOLDERS.forEach { folderName ->
             val dir = File(externalBase, folderName)
             if (!dir.exists()) return@forEach
-            val folderFiles = dir.walkTopDown().filter { it.isFile && it.length() > 0L }.toList()
-            val folderBytes = folderFiles.sumOf { it.length() }
-
-            when (folderName) {
-                in VIDEO_CACHE_FOLDERS -> videoCacheBytes += folderBytes
-                in IMAGE_CACHE_FOLDERS -> imageAndThumbCacheBytes += folderBytes
-                else -> otherCacheBytes += folderBytes
-            }
-
             // 缩略图数量通常极多且无单独浏览意义，只计入缓存体积
-            if (folderName == "thumbnails") return@forEach
+            val skipListing = folderName == "thumbnails"
+            var folderBytes = 0L
 
-            folderFiles.forEach { file ->
-                val category = classifyFile(file.name, folderName)
+            dir.walkTopDown().forEach { file ->
+                if (!file.isFile) return@forEach
+                val size = file.length()
+                if (size <= 0L) return@forEach
+                folderBytes += size
+                if (skipListing) return@forEach
+                val name = file.name
+                val category = classifyFile(name, folderName)
                 files += LocalManagedFile(
                     id = "cache_${file.absolutePath}",
-                    name = file.name,
-                    sizeBytes = file.length(),
+                    name = name,
+                    sizeBytes = size,
                     lastModifiedMs = file.lastModified(),
                     category = category,
                     isSavedDownload = false,
                     openTarget = file.absolutePath,
-                    mimeType = guessMimeType(file.name, category),
+                    mimeType = guessMimeType(name, category),
                     file = file,
                     cacheFolderName = folderName,
                 )
+            }
+
+            when (folderName) {
+                in VIDEO_CACHE_FOLDER_SET -> videoCacheBytes += folderBytes
+                in IMAGE_CACHE_FOLDER_SET -> imageAndThumbCacheBytes += folderBytes
+                else -> otherCacheBytes += folderBytes
             }
         }
     }
@@ -849,7 +872,7 @@ private fun clearCacheByAction(context: Context, action: PendingClearAction): Lo
     when (action) {
         PendingClearAction.ALL_CACHE -> {
             if (externalBase != null) {
-                (VIDEO_CACHE_FOLDERS + IMAGE_CACHE_FOLDERS + OTHER_CACHE_FOLDERS).forEach {
+                ALL_CACHE_FOLDERS.forEach {
                     clearDir(File(externalBase, it))
                 }
             }
@@ -901,14 +924,14 @@ private fun classifyFile(name: String, folderName: String, mimeType: String = ""
     val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
     val mime = mimeType.lowercase(Locale.ROOT)
     return when {
-        mime.startsWith("video/") || ext in setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp", "ts") ->
+        mime.startsWith("video/") || ext in VIDEO_EXTENSIONS ->
             LocalMediaCategory.VIDEO
-        mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic") ->
+        mime.startsWith("image/") || ext in IMAGE_EXTENSIONS ->
             LocalMediaCategory.IMAGE
-        mime.startsWith("audio/") || ext in setOf("mp3", "m4a", "ogg", "oga", "opus", "flac", "wav", "aac") ->
+        mime.startsWith("audio/") || ext in AUDIO_EXTENSIONS ->
             LocalMediaCategory.AUDIO
-        folderName in VIDEO_CACHE_FOLDERS -> LocalMediaCategory.VIDEO
-        folderName in IMAGE_CACHE_FOLDERS -> LocalMediaCategory.IMAGE
+        folderName in VIDEO_CACHE_FOLDER_SET -> LocalMediaCategory.VIDEO
+        folderName in IMAGE_CACHE_FOLDER_SET -> LocalMediaCategory.IMAGE
         folderName == "voice" || folderName == "music" -> LocalMediaCategory.AUDIO
         else -> LocalMediaCategory.DOCUMENT
     }
@@ -935,13 +958,12 @@ private fun directorySizeBytes(dir: File?): Long {
 
 private fun formatBytes(sizeBytes: Long): String {
     if (sizeBytes <= 0L) return "0B"
-    val units = arrayOf("B", "KB", "MB", "GB", "TB")
     var value = sizeBytes.toDouble()
     var unitIdx = 0
-    while (value >= 1024.0 && unitIdx < units.lastIndex) {
+    while (value >= 1024.0 && unitIdx < BYTE_UNITS.lastIndex) {
         value /= 1024.0
         unitIdx++
     }
     return if (unitIdx == 0) "${sizeBytes}B"
-    else "${DecimalFormat("0.##").format(value)}${units[unitIdx]}"
+    else "${(BYTE_FORMATTER.get() ?: DecimalFormat("0.##")).format(value)}${BYTE_UNITS[unitIdx]}"
 }

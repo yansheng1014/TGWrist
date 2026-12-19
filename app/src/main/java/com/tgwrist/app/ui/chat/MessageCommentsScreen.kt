@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material3.AppScaffold
@@ -82,6 +83,7 @@ fun MessageCommentsScreen(
     val listState = rememberTransformingLazyColumnState()
     val overscroll = rememberOverscrollEffect()
     val transformationSpec = rememberTransformationSpec()
+    val surfaceTransformation = remember(transformationSpec) { SurfaceTransformation(transformationSpec) }
 
     var loading by remember(sourceChatId, sourceMessageId) { mutableStateOf(true) }
     var loadingMore by remember(sourceChatId, sourceMessageId) { mutableStateOf(false) }
@@ -119,8 +121,8 @@ fun MessageCommentsScreen(
 
         threadChatId = threadRes.chatId
         threadRootId = threadRes.messageThreadId
-        replyCount = threadRes.replyInfo.replyCount
-        rootMessage = threadRes.messages.firstOrNull()
+        replyCount = threadRes.replyInfo?.replyCount ?: 0
+        rootMessage = threadRes.messages?.firstOrNull()
 
         // 拉取讨论群组元信息，便于渲染发送者与打开评论详情
         val chatObj = ChatsRepository.getChatOnce(threadRes.chatId)
@@ -211,7 +213,10 @@ fun MessageCommentsScreen(
                 delay(120.milliseconds)
                 // 计算 item 偏移：header(1) + rootPost(0/1) + loadMore(0/1)
                 val prefixCount = 1 + (if (rootMessage != null) 1 else 0) + (if (hasMoreOlder) 1 else 0)
-                listState.scrollToItem((prefixCount + idxInComments).coerceAtMost(listState.layoutInfo.totalItemsCount - 1))
+                val totalItems = listState.layoutInfo.totalItemsCount
+                if (totalItems > 0) {
+                    listState.scrollToItem((prefixCount + idxInComments).coerceIn(0, totalItems - 1))
+                }
                 highlightedCommentId = targetCommentId
                 delay(2400.milliseconds)
                 highlightedCommentId = 0L
@@ -329,13 +334,16 @@ fun MessageCommentsScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             },
-                            transformation = SurfaceTransformation(transformationSpec),
+                            transformation = surfaceTransformation,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec)
                         ) {
+                            val previewText = remember(context, post.id, post.editDate, post.content) {
+                                handleAllMessages(context, post, maxText = 120).text
+                            }
                             Text(
-                                text = handleAllMessages(context, post, maxText = 120).text,
+                                text = previewText,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
@@ -383,7 +391,7 @@ fun MessageCommentsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
-                                transformation = SurfaceTransformation(transformationSpec),
+                                transformation = surfaceTransformation,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .transformedHeight(this, transformationSpec)
@@ -416,29 +424,32 @@ fun MessageCommentsScreen(
                             }
                         }
                     } else {
-                        comments.forEach { comment ->
-                            item(key = "comment_${comment.id}") {
-                                val chatObj = threadChatObject
-                                if (chatObj != null) {
-                                    MessageView(
-                                        msgList = listOf(comment),
-                                        chatObject = chatObj,
-                                        transformation = SurfaceTransformation(transformationSpec),
-                                        highlighted = highlightedCommentId == comment.id,
-                                        onClick = {
-                                            val key = System.currentTimeMillis()
-                                            appState.sharedMessageInfo[SharedMessageInfoKey(threadChatId, key)] =
-                                                SharedMessageInfoData(listOf(comment.id))
-                                            navController?.navigate(Destinations.messageInfo(threadChatId, key))
-                                        },
-                                        onDirectPlayVideo = { target, startPos ->
-                                            navController?.navigate(Destinations.videoView(target, startPos))
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .transformedHeight(this, transformationSpec)
-                                    )
-                                }
+                        items(
+                            items = comments,
+                            key = { comment -> "comment_${comment.id}" },
+                            contentType = { "comment" }
+                        ) { comment ->
+                            val chatObj = threadChatObject
+                            if (chatObj != null) {
+                                val singleMsgList = remember(comment) { listOf(comment) }
+                                MessageView(
+                                    msgList = singleMsgList,
+                                    chatObject = chatObj,
+                                    transformation = surfaceTransformation,
+                                    highlighted = highlightedCommentId == comment.id,
+                                    onClick = {
+                                        val key = System.currentTimeMillis()
+                                        appState.sharedMessageInfo[SharedMessageInfoKey(threadChatId, key)] =
+                                            SharedMessageInfoData(listOf(comment.id))
+                                        navController?.navigate(Destinations.messageInfo(threadChatId, key))
+                                    },
+                                    onDirectPlayVideo = { target, startPos ->
+                                        navController?.navigate(Destinations.videoView(target, startPos))
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .transformedHeight(this, transformationSpec)
+                                )
                             }
                         }
                     }
@@ -453,7 +464,7 @@ fun MessageCommentsScreen(
                                     commentDraft = text
                                     sendComment(text)
                                 },
-                                transformationSpec = SurfaceTransformation(transformationSpec),
+                                transformationSpec = surfaceTransformation,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .transformedHeight(this, transformationSpec)

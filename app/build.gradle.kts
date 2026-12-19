@@ -94,6 +94,17 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
     useLibrary("wear-sdk")
+    androidResources {
+        // 仅保留应用已翻译的语言，剔除 Play Services / Firebase / AndroidX 带入的无用多语言资源，显著减小 resources.arsc
+        localeFilters += listOf(
+            "en", "bg", "de", "es", "fr", "hi", "it", "ja", "ko", "pt", "zh-rCN", "zh-rHK"
+        )
+    }
+    buildTypes.configureEach {
+        vcsInfo {
+            include = false
+        }
+    }
     buildFeatures {
         buildConfig = true
         compose = true
@@ -108,7 +119,16 @@ android {
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/LICENSE*",
                 "/META-INF/NOTICE*",
+                "META-INF/**/LICENSE*",
+                "META-INF/**/NOTICE*",
                 "/META-INF/*.version",
+                "/META-INF/*.kotlin_module",
+                "/META-INF/INDEX.LIST",
+                "/META-INF/io.netty.versions.properties",
+                "/META-INF/version-control-info.textproto",
+                "google/**/*.proto",
+                "firebase/**/*.proto",
+                "*.proto",
                 "DebugProbesKt.bin",
                 "kotlin-tooling-metadata.json"
             )

@@ -412,7 +412,7 @@ fun MessageView(
         },
         time = {
             val date = msgList.firstOrNull()?.date ?: 0
-            val timeText = time(context, (date.toLong() * 1000))
+            val timeText = remember(context, date) { time(context, date.toLong() * 1000) }
             Text(timeText)
         },
         modifier = modifier
@@ -666,12 +666,20 @@ private fun InlineChatVideoPreview(
             }
 
             if (thumbnailPath.isNotBlank()) {
+                val density = LocalDensity.current
+                val thumbRequest = remember(context, thumbnailPath, meta.isCircular, density) {
+                    val targetH = with(density) { 84.dp.roundToPx() }.coerceAtLeast(96)
+                    val targetW = if (meta.isCircular) targetH else (targetH * 2).coerceAtMost(384)
+                    ImageRequest.Builder(context)
+                        .data(thumbnailPath)
+                        // 按 Wear OS 缩略图显示尺寸下采样，避免解码原图造成内存暴涨与滚动掉帧
+                        .size(Size(targetW, targetH))
+                        .crossfade(false)
+                        .build()
+                }
                 Image(
                     painter = rememberAsyncImagePainter(
-                        model = ImageRequest.Builder(context)
-                            .data(thumbnailPath)
-                            .size(Size.ORIGINAL)
-                            .build()
+                        model = thumbRequest
                     ),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,

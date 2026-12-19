@@ -62,6 +62,8 @@ import com.tgwrist.app.utils.handleUrlNavigation
 import com.tgwrist.app.utils.openInBrowser
 import org.drinkless.tdlib.TdApi
 
+private val MAIN_HANDLER = Handler(Looper.getMainLooper())
+
 /**
  * 判断该消息是否包含需要渲染的机器人按钮面板（InlineKeyboard 或 ShowKeyboard）。
  */
@@ -293,7 +295,8 @@ private fun InlineKeyboardButtonRow(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            row.toList().chunked(2).forEachIndexed { chunkIdx, chunk ->
+            val chunks = remember(row) { row.toList().chunked(2) }
+            chunks.forEachIndexed { chunkIdx, chunk ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -403,7 +406,9 @@ private fun ReplyKeyboardButtonRow(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        val chunks = if (row.size <= 2) listOf(row.toList()) else row.toList().chunked(2)
+        val chunks = remember(row) {
+            if (row.size <= 2) listOf(row.toList()) else row.toList().chunked(2)
+        }
         chunks.forEach { chunk ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -446,7 +451,6 @@ private fun handleInlineKeyboardButtonClick(
     useDialog: ((AlertDialogItem) -> Unit)?,
     onLoadingChange: (String?) -> Unit,
 ) {
-    val mainHandler = Handler(Looper.getMainLooper())
     val notSupportedText = context.getString(R.string.button_action_not_supported)
 
     when (val type = button.type) {
@@ -459,7 +463,7 @@ private fun handleInlineKeyboardButtonClick(
                     TdApi.CallbackQueryPayloadData(type.data)
                 )
             ) { result ->
-                mainHandler.post {
+                MAIN_HANDLER.post {
                     onLoadingChange(null)
                     when (result) {
                         is TdApi.CallbackQueryAnswer -> {
@@ -533,7 +537,7 @@ private fun handleInlineKeyboardButtonClick(
                 return
             }
             TgClient.send(TdApi.CreatePrivateChat(type.userId, false)) { res ->
-                mainHandler.post {
+                MAIN_HANDLER.post {
                     if (res is TdApi.Chat) {
                         navController.navigate(Destinations.chat(res.id))
                     } else {
@@ -554,7 +558,6 @@ private fun handleReplyKeyboardButtonClick(
     chatId: Long,
     context: Context,
 ) {
-    val mainHandler = Handler(Looper.getMainLooper())
     when (button.type) {
         is TdApi.KeyboardButtonTypeText -> {
             TgClient.send(
@@ -571,7 +574,7 @@ private fun handleReplyKeyboardButtonClick(
                 )
             ) { result ->
                 if (result is TdApi.Error && result.message.isNotBlank()) {
-                    mainHandler.post {
+                    MAIN_HANDLER.post {
                         Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
                     }
                 }
