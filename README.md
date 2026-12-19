@@ -70,9 +70,14 @@ adb install TGWrist.apk
 - View location messages with latitude, longitude, accuracy, live location fields, coordinate copying, and map opening
 - View and interact with polls and quizzes, including single-choice and multiple-choice voting, result display, quiz explanations, revoting when allowed, and stopping editable polls
 - Manage storage from settings by viewing and clearing photos, temporary files, documents, thumbnails, voice messages, and videos
+- Browse, filter, preview, and clean up downloaded and cached files in a dedicated Wear OS Downloads & Cache manager
+- Preview videos directly in chat with inline playback, zoomable full-screen viewing, single-window TDLib streaming over Bluetooth proxy, automatic software decoder fallback, and long-press right-side speed boost (with a toggle for online playback in settings)
+- Protect the watch app with a Wear Compose 4-digit passcode lock featuring configurable auto-lock timeouts (1 / 3 / 10 minutes) and true screen-off detection that avoids false locks during AOD/dim
+- Jump directly to target messages and comments from `tg://` / `t.me` links with highlighting, read dedicated Wear OS message comment threads, and interact with multi-level bot inline keyboard panels with live updates
 - Supported message rendering includes text, photos, videos, documents, GIF/animations, animated emoji, stickers, voice notes, video notes, audio files, locations, live locations, polls, quizzes, call records, and many Telegram service messages
 - Manage network connection through direct mode or SOCKS5, HTTP, and MTProto proxies from login and settings, with saved proxy lists and automatic reapplication after account or TDLib restarts
 - Supports chat list, message history, message previews, media albums, interaction info updates, shimmer placeholders for trimmed messages, and memory-aware chat message caching for low-memory devices
+- Optimized APK size and Watch 7 runtime performance via localized resource filtering, metadata stripping, downsampled video thumbnails, native `TransformingLazyColumn` item recycling, and reduced cold-start and thermal overhead
 
 ## Design Details
 

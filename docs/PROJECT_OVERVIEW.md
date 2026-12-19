@@ -16,18 +16,19 @@
 
 | 领域 | 选型 |
 |---|---|
-| 语言 | Kotlin 2.3.x（serialization plugin） |
-| 构建 | AGP 9.2.x，Gradle Version Catalog (`gradle/libs.versions.toml`) |
-| UI | **Jetpack Compose for Wear OS**（`androidx.wear.compose:compose-material3` 1.6.1） |
+| 语言 | Kotlin 2.4.21（serialization plugin） |
+| 构建 | AGP 9.3.2，Gradle 9.7.1，Version Catalog (`gradle/libs.versions.toml`) |
+| UI | **Jetpack Compose for Wear OS**（`androidx.wear.compose:compose-material3` 1.7.1） |
 | 导航 | `androidx.wear.compose:compose-navigation`（`SwipeDismissableNavHost`） |
 | Telegram 协议 | **TDLib** Java 绑定，子模块 `:tdlib`（`org.drinkless.tdlib.TdApi` / `Client`） |
-| 媒体 | Media3 (ExoPlayer) 1.10.1、Coil 2.7、Lottie-Compose 6.7、ZoomImage 1.4 |
-| 推送 | Firebase BoM 34（Messaging + Crashlytics + Perf + Analytics） |
+| 媒体 | Media3 (ExoPlayer) 1.11.1、Coil 2.7、Lottie-Compose 6.7.1、ZoomImage 1.7.0 |
+| 推送 | Firebase BoM 35.1.0（Messaging + Crashlytics + Perf + Analytics） |
 | 通话 | WebRTC（`thirdparty/WebRTC`、`jni/third_party/webrtc`，原生编译） |
 | 存储安全 | `androidx.security:security-crypto` + Android Keystore/TEE |
-| 后台任务 | `androidx.work:work-runtime-ktx` |
-| 手表互联 | `play-services-wearable`、`wear-remote-interactions` |
-| compileSdk / minSdk / target | 36(.1) / **26** / 36 |
+| 后台任务 | `androidx.work:work-runtime-ktx` 2.12.0 |
+| 手表互联 | `play-services-wearable` 20.0.1、`wear-remote-interactions` 1.2.0 |
+| compileSdk / minSdk / target | 37.1 / **26** / 36 |
+| 当前版本 | `4.2.0`（`versionCode = 41`） |
 | Java 兼容 | 11 |
 
 ## 3. 顶层目录
@@ -71,9 +72,16 @@ data/                          UI 数据模型 / DTO
  ├ SettingItem.kt
  └ CallUiState.kt
 
+media/                         流式视频与解码器
+ ├ TdlibFileDataSource.kt      单窗口零取消 TDLib 流式数据源
+ ├ TdlibFileStreamingManager.kt UpdateFile 唤醒与流控调度
+ ├ TdlibVideoUri.kt            TDLib 视频 URI 编解码
+ └ CustomRenderersFactory.kt   解码器回退与自动软解重试
+
 utils/                         通用工具
  ├ MainViewModel.kt            顶层 VM
  ├ GlobalAppState.kt           CompositionLocal 注入的全局状态
+ ├ handleUrlNavigation.kt      tg:// 与 t.me 消息/评论链接精准解析与跳转
  ├ PhoneInteraction.kt / openChatOnPhone.kt   与手机端互动
  ├ WifiNetworkRequester.kt     主动请求 Wi-Fi 通道
  ├ TeeKeyManager.kt            硬件密钥
@@ -91,11 +99,12 @@ ui/                            UI 层
  ├ theme/                      主题
  ├ login/   page0..3 + SplashLoginScreen
  ├ main/    page0..3 + SplashMainScreen + ThumbnailChatPhoto
- ├ chat/    ChatScreen + MessageView + MessageRouting + page1/2 + DoingOnViewChat
- ├ settings/ SplashSettingsScreen + SettingItems
+ ├ chat/    ChatScreen + MessageView + MessageRouting + MessageCommentsScreen + page1/2 + DoingOnViewChat
+ ├ settings/ SplashSettingsScreen + SettingItems + PasscodeSettingsScreen
  ├ message/info/
  │   ├ MessageInfo.kt           单条消息详情外壳
  │   ├ MessageTextView.kt       ★ 唯一允许的 FormattedText 渲染器
+ │   ├ InlineKeyboardPanel.kt   机器人多级内联键盘面板
  │   ├ BottomExpansionTools.kt  底部工具（翻译、回复、删除…）
  │   └ message/
  │      ├ factory/MessageContentFactory.kt   ★ 消息类型分发表 + MessageRenderContext
@@ -103,7 +112,9 @@ ui/                            UI 层
  │         (Text/Photo/Video/Document/Animation/AnimatedEmoji/
  │          Sticker/VoiceNote/VideoNote/Call/Unknown)
  ├ CallScreen.kt               通话界面
- ├ IMGViewScreen.kt / VideoPlayerScreen.kt / TextViewScreen.kt
+ ├ IMGViewScreen.kt / VideoPlayerScreen.kt / VideoPreviewCard.kt / TextViewScreen.kt
+ ├ PasscodeLockScreen.kt       Wear Compose 4 位密码锁
+ ├ DownloadsCacheScreen.kt     Wear OS 下载与缓存文件管理
  ├ AboutScreen.kt / TestScreen.kt
  └ StatusTimeText.kt           状态栏时间
 ```
@@ -111,17 +122,22 @@ ui/                            UI 层
 ## 5. 导航路由（`ui/Routes.kt → Destinations`）
 
 ```
-home                              主页
-chat/{chatId}                     聊天会话
-settings/{index}                  设置
-about                             关于
-login                             登录
-call                              通话
-IMGView/{path}                    图片预览（路径需 Uri.encode）
-VideoView/{path}                  视频播放
-TextView?text=...&textId=...      长文本查看
-messageInfo/{chatId}/{key}        单条消息详情（key 索引 SharedMessageInfo）
-test                              调试
+home                                                       主页
+chat/{chatId}?messageId={messageId}                        聊天会话（支持定位高亮消息）
+comments/{chatId}/{messageId}?targetCommentId={commentId}  消息评论区（支持定位高亮评论）
+settings/{index}                                           设置
+about                                                      关于
+login                                                      登录
+call                                                       通话
+IMGView/{path}                                             图片预览（路径需 Uri.encode）
+VideoView/{path}?pos={pos}                                 视频播放（支持起始进度）
+TextView?text=...&textId=...                               长文本查看
+messageInfo/{chatId}/{key}/{showMsgsInfo}                  单条消息详情（key 索引 SharedMessageInfo）
+mediaPicker                                                媒体选择
+network / addProxy                                         网络与代理设置
+passcodeSettings                                           密码锁设置
+downloadsCache                                             下载与缓存管理
+test                                                       调试
 ```
 
 新增页面时：去 `Destinations` 加常量 + 辅助函数，在 `MainActivity.kt` 的 `SwipeDismissableNavHost` 里加 `composable(...)`。
@@ -196,4 +212,4 @@ TgClient.subscribe(TdApi.UpdateFile::class.java, lifecycleOwner) { update -> ...
 
 **TL;DR for AI**：这是一个 Wear OS Compose 项目，UI 层按「Screen / Renderer + Factory」组织，业务层走 `TgClient` 调 TDLib。改任何消息类型相关的事先看 `MESSAGE_RENDERER_GUIDE.md`；改其它东西先看本表第 11 节锚点。新文案必须 i18n，新依赖必须走 Version Catalog，原生/三方目录别碰。
 
-时间：2026年5月18
+时间：2026年12月19日
